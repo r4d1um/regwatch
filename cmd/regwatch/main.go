@@ -37,6 +37,10 @@ Usage:
       Print every key and value of a hive file.
   regwatch noise-defaults
       Print the built-in noise rules as JSON (a starting point for -noise).
+  regwatch run [-data DIR] [-grace 15s] [-max-duration 1h] [-once] [-keep-hives]
+      Windows, as administrator: watch process starts (ETW) and write a
+      report for every detected install to DIR\reports (default
+      %ProgramData%\RegWatch). Ctrl+C stops.
   regwatch version
 
 Run "regwatch diff -h" for the diff flags.

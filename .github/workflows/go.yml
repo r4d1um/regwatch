@@ -74,17 +74,21 @@ jobs:
           python3 tools/crosscheck.py "$RUNNER_TEMP/hives"
 
   windows:
-    name: Windows (native tests)
+    name: Windows (native tests, ETW, end-to-end)
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.mod
-      - name: go test
-        run: go test -count=1 ./...
+      - name: go test (includes the live ETW consumer test; the runner is admin)
+        run: go test -count=1 -v -run 'TestLayout|TestLiveProcessEvents' ./internal/etw && go test -count=1 ./...
+      - name: End-to-end test (watcher + fake installer + undo import)
+        env:
+          REGWATCH_E2E: '1'
+        run: go test -count=1 -v -timeout 8m -run TestEndToEnd ./cmd/regwatch
       - name: CLI smoke test on real Windows
         shell: pwsh
         run: |

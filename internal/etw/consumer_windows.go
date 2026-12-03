@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: MIT
+
+//go:build windows && (amd64 || arm64)
+
+package etw
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+// The structures below follow evntrace.h/evntcons.h for 64-bit Windows;
+// consumer_windows_test.go checks their sizes and offsets.
+
+type wnodeHeader struct {
+	BufferSize        uint32
+	ProviderID        uint32
+	HistoricalContext uint64
+	TimeStamp         int64
+	GUID              syscall.GUID
+	ClientContext     uint32
+	Flags             uint32
+}
+
+type eventTraceProperties struct {
+	Wnode               wnodeHeader
+	BufferSize          uint32
+	MinimumBuffers      uint32
+	MaximumBuffers      uint32
+	MaximumFileSize     uint32
+	LogFileMode         uint32
+	FlushTimer          uint32
+	EnableFlags         uint32
+	AgeLimit            int32
+	NumberOfBuffers     uint32
+	FreeBuffers         uint32
+	EventsLost          uint32
+	BuffersWritten      uint32
+	LogBuffersLost      uint32
+	RealTimeBuffersLost uint32
+	LoggerThreadID      uintptr
+	LogFileNameOffset   uint32
+	LoggerNameOffset    uint32
+}
+
+type eventTraceHeader struct {
+	Size           uint16
+	FieldTypeFlags uint16
+	Version        uint32
+	ThreadID       uint32
+	ProcessID      uint32
+	TimeStamp      int64
+	GUID           syscall.GUID
+	ProcessorTime  uint64
+}
+
+type eventTrace struct {
+	Header           eventTraceHeader
+	InstanceID       uint32
+	ParentInstanceID uint32
+	ParentGUID       syscall.GUID
+	MofData          uintptr
+	MofLength        uint32
+	ClientContext    uint32
+}
+
+type traceLogfileHeader struct {
+	BufferSize         uint32
+	Version            uint32
+	ProviderVersion    uint32
+	NumberOfProcessors uint32
+	EndTime            int64
+	TimerResolution    uint32
+	MaximumFileSize    uint32
+	LogFileMode        uint32
+	BuffersWritten     uint32
+	LogInstanceGUID    syscall.GUID
+	LoggerName         uintptr
+	LogFileName        uintptr
+	TimeZone           [172]byte
+	BootTime           int64
+	PerfFreq           int64
+	StartTime          int64
+	ReservedFlags      uint32
+	BuffersLost        uint32
+}
+
+type eventTraceLogfile struct {
+	LogFileName         *uint16
+	LoggerName          *uint16
+	CurrentTime         int64
+	BuffersRead         uint32
+	ProcessTraceMode    uint32
+	CurrentEvent        eventTrace
+	LogfileHeader       traceLogfileHeader
+	BufferCallback      uintptr
+	BufferSize          uint32
+	Filled              uint32
+	EventsLost          uint32
+	EventRecordCallback uintptr
+	IsKernelTrace       uint32
+	Context             uintptr
+}
+
+type eventDescriptor struct {
+	ID      uint16
+	Version uint8
+	Channel uint8
+	Level   uint8
+	Opcode  uint8
+	Task    uint16
+	Keyword uint64
+}
+
+type eventHeader struct {
+	Size            uint16
+	HeaderType      uint16
+	Flags           uint16
+	EventProperty   uint16
+	ThreadID        uint32
+	ProcessID       uint32
+	TimeStamp       int64
+	ProviderID      syscall.GUID
+	EventDescriptor eventDescriptor
+	ProcessorTime   uint64
+	ActivityID      syscall.GUID
+}
+
+type eventRecord struct {
+	EventHeader       eventHeader
+	BufferContext     uint32
+	ExtendedDataCount uint16
+	UserDataLength    uint16
+	ExtendedData      uintptr
+	UserData          uintptr
+	UserContext       uintptr
+}
+
+type propertyDataDescriptor struct {
+	PropertyName uint64
+	ArrayIndex   uint32
+	Reserved     uint32
+}
+
+const (
+	wnodeFlagTracedGUID       = 0x00020000
+	eventTraceRealTimeMode    = 0x00000100
+	eventTraceUseMsFlushTimer = 0x00000010
+	eventTraceControlStop     = 1
+	eventControlCodeEnable    = 1
+	traceLevelInformation     = 4
+	processTraceModeRealTime  = 0x00000100
+	processTraceModeEventRec  = 0x10000000
+	invalidProcessTraceHandle = ^uint64(0)
+
+	errorAccessDenied     = 5
+	errorInvalidParameter = 87
+	errorAlreadyExists    = 183
+	errorCancelled        = 1223
+
+	processQueryLimitedInformation = 0x1000
+	processCommandLineInformation  = 60
+	statusInfoLengthMismatch       = 0xC0000004
+	statusBufferTooSmall           = 0xC0000023
+)
+
+// Microsoft-Windows-Kernel-Process {22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}.
+var kernelProcessGUID = syscall.GUID{Data1: 0x22FB2CD6, Data2: 0x0E7B, Data3: 0x422B,
+	Data4: [8]byte{0xA0, 0xC7, 0x2F, 0xAD, 0x1F, 0xD0, 0xE7, 0x16}}
+
+var (
+	advapi32 = syscall.NewLazyDLL("advapi32.dll")
+	tdh      = syscall.NewLazyDLL("tdh.dll")
+	ntdll    = syscall.NewLazyDLL("ntdll.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+
+	procStartTraceW                = advapi32.NewProc("StartTraceW")
+	procControlTraceW              = advapi32.NewProc("ControlTraceW")
+	procEnableTraceEx2             = advapi32.NewProc("EnableTraceEx2")
+	procOpenTraceW                 = advapi32.NewProc("OpenTraceW")
+	procProcessTrace               = advapi32.NewProc("ProcessTrace")
+	procCloseTrace                 = advapi32.NewProc("CloseTrace")
+	procTdhGetPropertySize         = tdh.NewProc("TdhGetPropertySize")
+	procTdhGetProperty             = tdh.NewProc("TdhGetProperty")
+	procNtQueryInformationProcess  = ntdll.NewProc("NtQueryInformationProcess")
+	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
+	procQueryDosDeviceW            = kernel32.NewProc("QueryDosDeviceW")
+)
+
+// DefaultSessionName is the name of the private real-time trace session.
+const DefaultSessionName = "RegWatch Process Events"
+
+// KernelProcess consumes Microsoft-Windows-Kernel-Process in a private
+// real-time session (StartTrace/EnableTraceEx2/OpenTrace/ProcessTrace).
+// Image paths are DOS paths; the command line is read from the new process
+// right after its start event (empty if it already exited).
+type KernelProcess struct {
+	// SessionName defaults to DefaultSessionName. A stale session of the
+	// same name (left by a crash) is stopped and replaced.
+	SessionName string
+	// Ready is called once events are being delivered.
+	Ready func()
+}
+
+// The callback is created once: Windows limits the number of callbacks a
+// process can create, and each Run finds its consumer by UserContext.
+var (
+	callbackOnce sync.Once
+	callbackPtr  uintptr
+	consumers    sync.Map // uintptr -> *consumer
+	consumerSeq  atomic.Uintptr
+)
+
+type consumer struct {
+	emit    func(Event)
+	devices map[string]string
+}
+
+func eventRecordCallback(rec *eventRecord) uintptr {
+	if c, ok := consumers.Load(rec.UserContext); ok {
+		c.(*consumer).handle(rec)
+	}
+	return 0
+}
+
+// Run implements Source. It blocks until ctx is cancelled (returns nil) or
+// the trace fails.
+func (k KernelProcess) Run(ctx context.Context, emit func(Event)) error {
+	callbackOnce.Do(func() { callbackPtr = syscall.NewCallback(eventRecordCallback) })
+	name := k.SessionName
+	if name == "" {
+		name = DefaultSessionName
+	}
+	name16, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+
+	session, err := startSession(name)
+	if err != nil {
+		return err
+	}
+	defer stopSession(name)
+
+	r, _, _ := procEnableTraceEx2.Call(uintptr(session), uintptr(unsafe.Pointer(&kernelProcessGUID)),
+		eventControlCodeEnable, traceLevelInformation, keywordProcess, 0, 0, 0)
+	if r != 0 {
+		return fmt.Errorf("etw: EnableTraceEx2: %w", syscall.Errno(r))
+	}
+
+	id := consumerSeq.Add(1)
+	consumers.Store(id, &consumer{emit: emit, devices: dosDevices()})
+	defer consumers.Delete(id)
+
+	logfile := eventTraceLogfile{
+		LoggerName:          name16,
+		ProcessTraceMode:    processTraceModeRealTime | processTraceModeEventRec,
+		EventRecordCallback: callbackPtr,
+		Context:             id,
+	}
+	h, _, err := procOpenTraceW.Call(uintptr(unsafe.Pointer(&logfile)))
+	if uint64(h) == invalidProcessTraceHandle {
+		return fmt.Errorf("etw: OpenTrace: %w", err)
+	}
+	handle := uint64(h)
+	done := make(chan error, 1)
+	go func() {
+		r, _, _ := procProcessTrace.Call(uintptr(unsafe.Pointer(&handle)), 1, 0, 0)
+		if r != 0 && r != errorCancelled {
+			done <- fmt.Errorf("etw: ProcessTrace: %w", syscall.Errno(r))
+			return
+		}
+		done <- errors.New("etw: trace session ended")
+	}()
+	if k.Ready != nil {
+		k.Ready()
+	}
+
+	select {
+	case err := <-done:
+		procCloseTrace.Call(uintptr(handle))
+		return err
+	case <-ctx.Done():
+		procCloseTrace.Call(uintptr(handle))
+		stopSession(name)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+		return nil
+	}
+}
+
+// newProperties allocates EVENT_TRACE_PROPERTIES followed by room for the
+// session name, 8-byte aligned.
+func newProperties(name string) *eventTraceProperties {
+	size := unsafe.Sizeof(eventTraceProperties{}) + uintptr(len(name)+1)*2*2
+	buf := make([]uint64, (size+7)/8)
+	p := (*eventTraceProperties)(unsafe.Pointer(&buf[0]))
+	p.Wnode.BufferSize = uint32(len(buf) * 8)
+	p.Wnode.Flags = wnodeFlagTracedGUID
+	p.Wnode.ClientContext = 2 // system time stamps
+	p.LoggerNameOffset = uint32(unsafe.Sizeof(eventTraceProperties{}))
+	return p
+}
+
+func startSession(name string) (uint64, error) {
+	name16, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	try := func() (uint64, uintptr) {
+		// A 100 ms flush timer keeps the delay between a process start and
+		// its event short (fewer early installer writes before the suspend).
+		p := newProperties(name)
+		p.LogFileMode = eventTraceRealTimeMode | eventTraceUseMsFlushTimer
+		p.FlushTimer = 100
+		p.BufferSize = 64
+		var h uint64
+		r, _, _ := procStartTraceW.Call(uintptr(unsafe.Pointer(&h)), uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(p)))
+		if r == errorInvalidParameter {
+			// Older Windows without millisecond flush timers: 1 s.
+			p = newProperties(name)
+			p.LogFileMode, p.FlushTimer, p.BufferSize = eventTraceRealTimeMode, 1, 64
+			r, _, _ = procStartTraceW.Call(uintptr(unsafe.Pointer(&h)), uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(p)))
+		}
+		return h, r
+	}
+	h, r := try()
+	if r == errorAlreadyExists {
+		stopSession(name) // left over from a crash
+		h, r = try()
+	}
+	switch r {
+	case 0:
+		return h, nil
+	case errorAccessDenied:
+		return 0, ErrAccessDenied
+	default:
+		return 0, fmt.Errorf("etw: StartTrace %q: %w", name, syscall.Errno(r))
+	}
+}
+
+func stopSession(name string) {
+	name16, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return
+	}
+	p := newProperties(name)
+	procControlTraceW.Call(0, uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(p)), eventTraceControlStop)
+}
+
+// Property names for TdhGetProperty, kept alive for the life of the process.
+var propNames = map[string]*uint16{}
+
+func init() {
+	for _, n := range []string{"ProcessID", "ParentProcessID", "ImageName"} {
+		p, _ := syscall.UTF16PtrFromString(n)
+		propNames[n] = p
+	}
+}
+
+func (c *consumer) handle(rec *eventRecord) {
+	h := &rec.EventHeader
+	if h.ProviderID != kernelProcessGUID {
+		return
+	}
+	id := h.EventDescriptor.ID
+	if id != idProcessStart && id != idProcessStop {
+		return
+	}
+	e, ok := decode(id, fromFiletime(h.TimeStamp), func(name string) ([]byte, bool) { return property(rec, name) })
+	if !ok {
+		return
+	}
+	if e.Kind == ProcessStart {
+		image, cmd := processInfo(e.PID)
+		if image == "" {
+			image = DOSPath(e.Image, c.devices)
+		}
+		e.Image, e.CommandLine = image, cmd
+	}
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	c.emit(e)
+}
+
+func property(rec *eventRecord, name string) ([]byte, bool) {
+	n, ok := propNames[name]
+	if !ok {
+		return nil, false
+	}
+	d := propertyDataDescriptor{PropertyName: uint64(uintptr(unsafe.Pointer(n))), ArrayIndex: 0xFFFFFFFF}
+	var size uint32
+	r, _, _ := procTdhGetPropertySize.Call(uintptr(unsafe.Pointer(rec)), 0, 0, 1,
+		uintptr(unsafe.Pointer(&d)), uintptr(unsafe.Pointer(&size)))
+	if r != 0 || size == 0 || size > 1<<16 {
+		return nil, false
+	}
+	buf := make([]byte, size)
+	r, _, _ = procTdhGetProperty.Call(uintptr(unsafe.Pointer(rec)), 0, 0, 1,
+		uintptr(unsafe.Pointer(&d)), uintptr(size), uintptr(unsafe.Pointer(&buf[0])))
+	if r != 0 {
+		return nil, false
+	}
+	return buf, true
+}
+
+// processInfo reads the DOS image path and the command line of a running
+// process. Both are empty when the process is gone or not accessible.
+func processInfo(pid uint32) (image, cmd string) {
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, pid)
+	if err != nil {
+		return "", ""
+	}
+	defer syscall.CloseHandle(h)
+
+	name := make([]uint16, 1024)
+	n := uint32(len(name))
+	if r, _, _ := procQueryFullProcessImageNameW.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&n))); r != 0 {
+		image = syscall.UTF16ToString(name[:n])
+	}
+
+	size := uint32(2048)
+	for range 3 {
+		buf := make([]uint64, (size+7)/8) // 8-byte aligned for UNICODE_STRING
+		b := unsafe.Slice((*byte)(unsafe.Pointer(&buf[0])), len(buf)*8)
+		var ret uint32
+		st, _, _ := procNtQueryInformationProcess.Call(uintptr(h), processCommandLineInformation,
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(len(b)), uintptr(unsafe.Pointer(&ret)))
+		if st == statusInfoLengthMismatch || st == statusBufferTooSmall {
+			if ret <= size {
+				return image, ""
+			}
+			size = ret
+			continue
+		}
+		if st != 0 {
+			return image, ""
+		}
+		cmd, _ = commandLineFrom(b, uintptr(unsafe.Pointer(&buf[0])))
+		return image, cmd
+	}
+	return image, ""
+}
+
+// dosDevices maps kernel device names to drive letters (\Device\HarddiskVolume3
+// -> C:) and \SystemRoot to the Windows directory.
+func dosDevices() map[string]string {
+	m := map[string]string{}
+	buf := make([]uint16, 1024)
+	for d := 'A'; d <= 'Z'; d++ {
+		drive := string(d) + ":"
+		p, _ := syscall.UTF16PtrFromString(drive)
+		r, _, _ := procQueryDosDeviceW.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if r == 0 {
+			continue
+		}
+		if target := syscall.UTF16ToString(buf); target != "" {
+			m[target] = drive
+		}
+	}
+	if root := os.Getenv("SystemRoot"); root != "" {
+		m[`\SystemRoot`] = root
+	}
+	return m
+}

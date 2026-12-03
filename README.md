@@ -7,8 +7,9 @@ report of every added, changed and deleted key and value, plus a `.reg` file
 that reverts them.
 
 > **Status:** early development. The offline part (hive parser, diff, noise
-> filter, reports, undo file, `regwatch diff`) works and is tested. The Windows
-> service that watches process starts via ETW is being built; see
+> filter, reports, undo file, `regwatch diff`) and the watcher in the
+> foreground (`regwatch run`) work and are tested end to end on Windows. The
+> Windows service with its local settings page is being built; see
 > [docs/design.md](docs/design.md).
 
 ## How it works
@@ -32,6 +33,25 @@ that reverts them.
    `report.json` (versioned schema, fields are only ever added) and `undo.reg`.
 
 No kernel driver is involved: nothing to sign, no risk of a blue screen.
+
+## Watching installs
+
+In an elevated prompt:
+
+```powershell
+regwatch run
+```
+
+Every detected install gets a folder under `%ProgramData%\RegWatch\reports`
+with `report.html`, `report.json` and `undo.reg`. Flags:
+
+| Flag | Meaning |
+|---|---|
+| `-data DIR` | data directory instead of `%ProgramData%\RegWatch` |
+| `-grace 15s` | wait after the last process exited before the second snapshot |
+| `-max-duration 1h` | end a session that never finishes |
+| `-once` | exit after the first report |
+| `-keep-hives` | keep the raw snapshot files under `DIR\work` |
 
 ## Comparing snapshots by hand
 

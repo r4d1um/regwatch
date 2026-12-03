@@ -36,7 +36,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# ═══ CONFIG 1: shared bitmask — one bit per check/task, append only ═════════
+# === CONFIG 1: shared bitmask - one bit per check/task, append only =========
 [Flags()] enum State {
     None               = 0
     # Preflight checks
@@ -61,7 +61,7 @@ $ErrorActionPreference = 'Stop'
     VersionMatches     = 65536    # 0x10000  check (optional)
 }
 
-# ═══ CONFIG 2: checks and tasks ═════════════════════════════════════════════
+# === CONFIG 2: checks and tasks =============================================
 function Get-BinaryVersion ([string]$Path) {
     # "regwatch 0.1.0" -> "0.1.0"
     $out = & $Path version 2>$null | Select-Object -First 1
@@ -90,7 +90,7 @@ function New-ScriptContext {
     $script:NewVersion      = $null
 
     $checks = @(
-        # ── Preflight ──
+        # -- Preflight --
         [pscustomobject]@{ State = [State]::IsWindows; Phase = 'Preflight'
             Test = { $env:OS -eq 'Windows_NT' }
             Hint = 'RegWatch is a Windows service' }
@@ -118,7 +118,7 @@ function New-ScriptContext {
             Test = { $Upgrade -or -not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) }
             Hint = "Service $ServiceName exists already; use -Upgrade to replace it" }
 
-        # ── Prepare checks ──
+        # -- Prepare checks --
         [pscustomobject]@{ State = [State]::InstallDirWritable; Phase = 'Prepare'
             Test = {
                 $probe = Join-Path $InstallDir ".probe-$PID"
@@ -126,7 +126,7 @@ function New-ScriptContext {
                 catch { $false } }
             Hint = "No write access to $InstallDir" }
 
-        # ── Post checks ──
+        # -- Post checks --
         [pscustomobject]@{ State = [State]::ServiceRunning; Phase = 'Post'
             Test = {
                 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
@@ -141,7 +141,7 @@ function New-ScriptContext {
     )
 
     $tasks = @(
-        # ── Prepare ──
+        # -- Prepare --
         [pscustomobject]@{ State = [State]::DataDirReady; Phase = 'Prepare'
             Run = {
                 $script:CreatedDataDir = -not (Test-Path -LiteralPath $DataDir)
@@ -174,7 +174,7 @@ function New-ScriptContext {
             Undo   = { if (Test-Path -LiteralPath $Backup) { Move-Item -LiteralPath $Backup -Destination $Target -Force } }
             Commit = { Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue } }
 
-        # ── Execute ──
+        # -- Execute --
         [pscustomobject]@{ State = [State]::BinaryInstalled; Phase = 'Execute'
             Requires = [State]'BinaryRuns, InstallDirWritable, OldBinaryBackedUp'
             Run = {
@@ -211,7 +211,7 @@ function New-ScriptContext {
     New-CheckContext -Checks $checks -Tasks $tasks
 }
 
-# ═══ ENGINE — copy unchanged ════════════════════════════════════════════════
+# === ENGINE - copy unchanged ================================================
 function New-CheckContext ([object[]]$Checks, [object[]]$Tasks) {
     @{
         State    = [State]::None

@@ -149,6 +149,7 @@ type writer struct {
 	buf []byte // hbin area, offsets are relative to its start
 	opt Options
 	sk  uint32
+	nks []uint32 // all key records, patched with the security offset at the end
 }
 
 // Write serialises the tree into a complete hive file.
@@ -161,8 +162,13 @@ func Write(root *Key, opt Options) []byte {
 	}
 	w := &writer{buf: make([]byte, 0x20, 1<<16), opt: opt}
 	copy(w.buf, "hbin")
-	w.sk = w.writeSK()
+	// The root key must be the first cell of the first hbin, as Windows
+	// writes it; some parsers (e.g. regipy) rely on that.
 	rootOff := w.writeKey(root, 0, true)
+	w.sk = w.writeSK()
+	for _, o := range w.nks {
+		binary.LittleEndian.PutUint32(w.payload(o)[44:], w.sk)
+	}
 
 	// Pad the hbin to a multiple of 4 KiB with one free cell.
 	if rest := len(w.buf) % 0x1000; rest != 0 {
@@ -282,11 +288,11 @@ func (w *writer) writeKey(k *Key, parent uint32, isRoot bool) uint32 {
 	le.PutUint32(p[32:], 0xFFFFFFFF)
 	le.PutUint32(p[36:], uint32(len(k.Values)))
 	le.PutUint32(p[40:], 0xFFFFFFFF)
-	le.PutUint32(p[44:], w.sk)
 	le.PutUint32(p[48:], 0xFFFFFFFF)
 	le.PutUint16(p[72:], uint16(len(name)))
 	copy(p[76:], name)
 	off := w.alloc(p)
+	w.nks = append(w.nks, off)
 
 	var maxSub, maxVal, maxData uint32
 	if len(k.Values) > 0 {

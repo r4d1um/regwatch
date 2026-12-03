@@ -13,6 +13,11 @@
         # ShouldProcess call is made once per task in Invoke-TaskList.
         'PSShouldProcess'
 
+        # New-ScriptContext only builds the check/task lists, and the engine's state helpers
+        # (Add-State, Remove-State) change an in-memory bitmask; nothing on the system.
+        # Real changes happen only in tasks, which Invoke-TaskList gates with ShouldProcess.
+        'PSUseShouldProcessForStateChangingFunctions'
+
         # Plural nouns read better for functions that return lists (Invoke-Checks).
         'PSUseSingularNouns'
     )

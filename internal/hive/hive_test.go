@@ -264,3 +264,10 @@ func TestRandomCorruption(t *testing.T) {
 		}
 	}
 }
+
+func TestRootIsFirstCell(t *testing.T) {
+	b := hivetest.Write(sampleTree(), hivetest.Options{})
+	if root := binary.LittleEndian.Uint32(b[36:]); root != 0x20 {
+		t.Fatalf("root key at 0x%x, want 0x20 (first cell after the hbin header)", root)
+	}
+}

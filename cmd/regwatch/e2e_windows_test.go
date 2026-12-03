@@ -126,6 +126,12 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("rule = %q, want setup-exe", r.Session.Rule)
 	}
 	var sawSetup, sawChild bool
+	setupPID := uint32(0)
+	for _, p := range r.Session.Processes {
+		if strings.EqualFold(filepath.Base(p.Image), "contoso-widget-setup.exe") {
+			setupPID = p.PID
+		}
+	}
 	for _, p := range r.Session.Processes {
 		t.Logf("process %d (parent %d) %s %q joined=%q", p.PID, p.ParentPID, p.Image, p.CommandLine, p.Joined)
 		name := strings.ToLower(filepath.Base(p.Image))
@@ -135,8 +141,10 @@ func TestEndToEnd(t *testing.T) {
 			if !strings.Contains(p.Image, `:\`) {
 				t.Errorf("setup image %q is not a DOS path", p.Image)
 			}
-		case name == "reg.exe" && strings.Contains(p.CommandLine, "FromChild"):
-			sawChild = strings.HasPrefix(p.Joined, "child of")
+		case name == "reg.exe" && p.ParentPID == setupPID:
+			// reg.exe often exits before its command line can be read;
+			// the report then has the image only (see docs/design.md).
+			sawChild = p.Joined == fmt.Sprintf("child of %d", setupPID)
 		}
 	}
 	if !sawSetup || !sawChild {

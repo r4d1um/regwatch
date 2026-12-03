@@ -13,3 +13,16 @@
 - `regwatch run` watches process starts and writes reports; flags `-data`,
   `-grace`, `-max-duration`, `-once`, `-keep-hives`.
 - End-to-end test on the Windows CI runner with a fake installer.
+- `regwatch service`: Windows service (Service Control Manager protocol via
+  `syscall`), log file `regwatch.log` with rotation.
+- Local web UI (default `127.0.0.1:8765`, console `127.0.0.1:8766`): overview,
+  reports, log, editable detection rules, noise rules, grace period, end mode,
+  maximum duration, retention and snapshot keeping; theme auto/light/dark.
+- `/healthz`, `/version`, `/metrics` (Prometheus), JSON API.
+- Settings in `settings.json` (schema 1), applied between sessions; reports
+  older than the retention period are deleted hourly.
+- `regwatch run -listen`; `-grace`, `-max-duration`, `-keep-hives` now
+  override the saved settings for one run.
+- `Install-RegWatch.ps1` passes `-data` and `-listen` to the service and
+  restarts it when it stops with an error.
+- End-to-end test that installs, uses and stops the real service on CI.

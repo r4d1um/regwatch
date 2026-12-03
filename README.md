@@ -6,11 +6,11 @@ write anything, saves them again when the install has finished, and produces a
 report of every added, changed and deleted key and value, plus a `.reg` file
 that reverts them.
 
-> **Status:** early development. The offline part (hive parser, diff, noise
-> filter, reports, undo file, `regwatch diff`) and the watcher in the
-> foreground (`regwatch run`) work and are tested end to end on Windows. The
-> Windows service with its local settings page is being built; see
-> [docs/design.md](docs/design.md).
+> **Status:** early development, no release yet. The offline part (hive
+> parser, diff, noise filter, reports, undo file, `regwatch diff`), the
+> watcher in the foreground (`regwatch run`) and the Windows service with its
+> local web UI (`regwatch service`) work and are tested end to end on Windows;
+> see [docs/design.md](docs/design.md).
 
 ## How it works
 
@@ -36,18 +36,69 @@ No kernel driver is involved: nothing to sign, no risk of a blue screen.
 
 ## Watching installs
 
-In an elevated prompt:
+### As a service
+
+In an elevated PowerShell:
+
+```powershell
+./scripts/Install-RegWatch.ps1 -Binary .\regwatch.exe            # -Upgrade to replace a version
+```
+
+The script copies the binary to `%ProgramFiles%\RegWatch`, creates
+`%ProgramData%\RegWatch` (readable by SYSTEM and Administrators only, because
+snapshots can hold secrets), registers the `RegWatch` service with restart on
+failure, starts it and checks `/healthz`; anything that fails is rolled back.
+
+Every detected install gets a folder under `%ProgramData%\RegWatch\reports`
+with `report.html`, `report.json` and `undo.reg`. The service logs to
+`%ProgramData%\RegWatch\regwatch.log`.
+
+### Web UI
+
+The service serves a local page on <http://127.0.0.1:8765/>:
+
+- **Overview** – watcher state, stored reports, running session, errors.
+- **Reports** – every report with its change counts; open the HTML report,
+  the JSON or download the undo file.
+- **Sessions & retention** – end mode (whole process tree or only the
+  matched installer), grace period, maximum session length, how many days
+  reports are kept, whether raw snapshots are kept.
+- **Detection rules** and **Noise rules** – add, edit, reorder, disable.
+- **Log** – the last 500 log lines.
+
+Settings are saved to `%ProgramData%\RegWatch\settings.json` and applied when
+no session is running. Theme: auto, light or dark.
+
+![Overview (sample data)](docs/screenshots/overview-light.png)
+
+The page has no login. It only answers requests for `localhost`/`127.0.0.1`
+(this blocks DNS rebinding), refuses cross-origin writes and loads nothing
+from other servers; keep it on the loopback address.
+
+Endpoints for monitoring:
+
+| Path | Content |
+|---|---|
+| `/healthz` | `{"status":"ok"}`, or HTTP 503 with a reason when the ETW source stopped or the loop hangs |
+| `/version` | version, commit, Go version |
+| `/metrics` | Prometheus text: events, sessions, reports, errors, running session, stored reports, ... |
+| `/api/status`, `/api/settings` (GET/PUT), `/api/reports`, `/api/log` | what the page uses |
+
+### In a console
 
 ```powershell
 regwatch run
 ```
 
-Every detected install gets a folder under `%ProgramData%\RegWatch\reports`
-with `report.html`, `report.json` and `undo.reg`. Flags:
+Runs the same watcher in the foreground (Ctrl+C stops) with its own web UI on
+<http://127.0.0.1:8766/>, so it works next to an installed service. It uses
+the saved settings from the data directory; flags override them for this run
+only:
 
 | Flag | Meaning |
 |---|---|
 | `-data DIR` | data directory instead of `%ProgramData%\RegWatch` |
+| `-listen ADDR` | web UI address (`""` turns it off) |
 | `-grace 15s` | wait after the last process exited before the second snapshot |
 | `-max-duration 1h` | end a session that never finishes |
 | `-once` | exit after the first report |
@@ -106,6 +157,10 @@ Go 1.24 or newer, no third-party modules.
 go test -race ./...
 GOOS=windows GOARCH=amd64 go build -o regwatch.exe ./cmd/regwatch
 ```
+
+`go run ./tools/demoui` serves the web UI on sample data (sample reports, a
+running session) without Windows; `go run ./tools/demoreport -out DIR` writes a
+complete report from a simulated install.
 
 The tests build sample hives in memory (`internal/hive/hivetest`), so they run
 on Linux, macOS and Windows. CI additionally reads the same sample hives with

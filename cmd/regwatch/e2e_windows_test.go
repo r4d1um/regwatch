@@ -38,19 +38,11 @@ func TestEndToEnd(t *testing.T) {
 	build(t, regwatch, ".")
 	build(t, setup, "../../tools/fakesetup")
 
-	cleanup := func() {
-		for _, k := range []string{`HKLM\SOFTWARE\RegWatchE2E`, `HKCU\Software\RegWatchE2E`} {
-			_ = exec.Command("reg.exe", "delete", k, "/f").Run()
-		}
-	}
-	cleanup()
-	t.Cleanup(cleanup)
-	reg(t, "add", `HKLM\SOFTWARE\RegWatchE2E\Existing`, "/v", "Mode", "/d", "old", "/f")
-	reg(t, "add", `HKLM\SOFTWARE\RegWatchE2E\Existing`, "/v", "Obsolete", "/d", "x", "/f")
+	prepareKeys(t)
 
 	// 1. Start the watcher and wait until ETW delivers events.
 	data := filepath.Join(dir, "data")
-	w := exec.CommandContext(ctx, regwatch, "run", "-data", data, "-grace", "3s", "-once")
+	w := exec.CommandContext(ctx, regwatch, "run", "-data", data, "-grace", "3s", "-once", "-listen", "")
 	stdout, err := w.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +103,14 @@ func TestEndToEnd(t *testing.T) {
 	if len(reports) != 1 {
 		t.Fatalf("want 1 report, found %v", reports)
 	}
-	raw, err := os.ReadFile(reports[0])
+	checkInstallReport(t, reports[0], dir)
+}
+
+// checkInstallReport checks the report of one fakesetup run: session,
+// processes, the expected changes, and that its undo file reverts them.
+func checkInstallReport(t *testing.T, reportJSON, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(reportJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +118,7 @@ func TestEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("report %s: %+v, %d filtered, warnings %q", reports[0], r.Summary, r.Filtered, r.Warnings)
+	t.Logf("report %s: %+v, %d filtered, warnings %q", reportJSON, r.Summary, r.Filtered, r.Warnings)
 
 	// 4. Session and processes.
 	if r.Session.Rule != "setup-exe" {
@@ -199,7 +198,7 @@ func TestEndToEnd(t *testing.T) {
 	// 6. undo.reg: the full file is written; import only the part for our
 	// test keys (the runner's other changes stay untouched) and check that
 	// it really reverts them.
-	full, err := os.ReadFile(filepath.Join(filepath.Dir(reports[0]), "undo.reg"))
+	full, err := os.ReadFile(filepath.Join(filepath.Dir(reportJSON), "undo.reg"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +229,21 @@ func TestEndToEnd(t *testing.T) {
 	if !exists(`HKLM\SOFTWARE\RegWatchE2E\Existing`, "Obsolete") {
 		t.Error("undo did not restore the deleted value Obsolete")
 	}
+}
+
+// prepareKeys removes the test keys (also after the test) and creates the
+// values fakesetup changes and deletes.
+func prepareKeys(t *testing.T) {
+	t.Helper()
+	cleanup := func() {
+		for _, k := range []string{`HKLM\SOFTWARE\RegWatchE2E`, `HKCU\Software\RegWatchE2E`} {
+			_ = exec.Command("reg.exe", "delete", k, "/f").Run()
+		}
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	reg(t, "add", `HKLM\SOFTWARE\RegWatchE2E\Existing`, "/v", "Mode", "/d", "old", "/f")
+	reg(t, "add", `HKLM\SOFTWARE\RegWatchE2E\Existing`, "/v", "Obsolete", "/d", "x", "/f")
 }
 
 func build(t *testing.T, out, pkg string) {

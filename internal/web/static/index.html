@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>RegWatch</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><img src="/static/icon.svg" alt="" width="26" height="26"><span>RegWatch</span></div>
+    <nav>
+      <div class="nav-group">Monitor</div>
+      <a href="#overview" data-page="overview">Overview</a>
+      <a href="#reports" data-page="reports">Reports <span class="count" id="nav-reports"></span></a>
+      <a href="#log" data-page="log">Log</a>
+      <div class="nav-group">Settings</div>
+      <a href="#session" data-page="session">Sessions &amp; retention</a>
+      <a href="#detection" data-page="detection">Detection rules <span class="count" id="nav-detection"></span></a>
+      <a href="#noise" data-page="noise">Noise rules <span class="count" id="nav-noise"></span></a>
+    </nav>
+    <div class="side-foot" id="side-version"></div>
+  </aside>
+
+  <div class="main">
+    <header class="top">
+      <div class="top-status"><span class="dot" id="status-dot"></span><span id="status-text">Connecting</span></div>
+      <div class="top-right">
+        <span class="muted small" id="top-updated"></span>
+        <div class="theme" id="theme-menu">
+          <button type="button" class="btn ghost" id="theme-button" aria-haspopup="true" aria-expanded="false">Theme: <span id="theme-label">Auto</span></button>
+          <div class="menu" id="theme-options" hidden>
+            <button type="button" data-theme-choice="auto">Auto</button>
+            <button type="button" data-theme-choice="light">Light</button>
+            <button type="button" data-theme-choice="dark">Dark</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main id="content">
+      <section class="page" id="page-overview">
+        <div class="page-head"><h1>Overview</h1><p class="muted">Watches process starts and documents the registry changes every install makes.</p></div>
+        <div class="banner bad" id="health-banner" hidden></div>
+        <div class="kpis">
+          <div class="kpi"><span class="kpi-label">Watcher</span><b id="kpi-state">-</b><span class="trend flat" id="kpi-state-trend">-</span></div>
+          <div class="kpi"><span class="kpi-label">Reports stored</span><b id="kpi-reports">-</b><span class="trend flat" id="kpi-reports-trend">-</span></div>
+          <div class="kpi"><span class="kpi-label">Sessions since start</span><b id="kpi-sessions">-</b><span class="trend flat" id="kpi-sessions-trend">-</span></div>
+          <div class="kpi"><span class="kpi-label">Errors</span><b id="kpi-errors">-</b><span class="trend flat" id="kpi-errors-trend">-</span></div>
+        </div>
+        <div class="panels">
+          <div class="panel wide">
+            <div class="panel-head"><h2>Latest reports</h2><a href="#reports" class="small">All reports</a></div>
+            <div id="latest-reports"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Running session</h2></div>
+            <dl class="facts" id="active-session"></dl>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Service</h2></div>
+            <dl class="facts" id="service-facts"></dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="page" id="page-reports" hidden>
+        <div class="page-head"><h1>Reports</h1><p class="muted">One report per monitored install. The undo file reverts the kept changes; RegWatch never applies it by itself.</p></div>
+        <div class="panel"><div id="report-table"></div></div>
+      </section>
+
+      <section class="page" id="page-log" hidden>
+        <div class="page-head"><h1>Log</h1><p class="muted">The last 500 lines since the service started.</p></div>
+        <div class="panel"><pre class="log" id="log-lines"></pre></div>
+      </section>
+
+      <section class="page" id="page-session" hidden>
+        <div class="page-head"><h1>Sessions &amp; retention</h1><p class="muted">Changes apply when no session is running.</p></div>
+        <div class="panels">
+          <div class="panel">
+            <div class="panel-head"><h2>When a session ends</h2></div>
+            <div class="field" data-field="end_when">
+              <span class="label">End the session when</span>
+              <label class="choice"><input type="radio" name="end_when" value="tree"> <span><b>every process of the tree has exited</b><br><span class="muted small">Default. Includes child processes the installer started.</span></span></label>
+              <label class="choice"><input type="radio" name="end_when" value="roots"> <span><b>the matched installer processes have exited</b><br><span class="muted small">For installers that leave a tray app running.</span></span></label>
+            </div>
+            <label class="field" data-field="grace"><span class="label">Grace period after the last exit</span>
+              <input type="text" id="f-grace" inputmode="text" spellcheck="false" placeholder="15s">
+              <span class="hint">Late writes (Windows Installer service, services) are still captured. Up to 10m.</span></label>
+            <label class="field" data-field="max_duration"><span class="label">Maximum session length</span>
+              <input type="text" id="f-max" spellcheck="false" placeholder="1h">
+              <span class="hint">A session that never ends is cut here (1m to 24h).</span></label>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Storage</h2></div>
+            <label class="field" data-field="retention_days"><span class="label">Keep reports for (days)</span>
+              <input type="number" id="f-retention" min="0" max="3650" step="1">
+              <span class="hint">0 keeps them forever. Older reports are deleted hourly.</span></label>
+            <label class="check field" data-field="keep_hives"><input type="checkbox" id="f-keep"> <span><b>Keep the raw hive snapshots</b><br><span class="hint">Only for debugging: snapshots are large and can contain secrets.</span></span></label>
+            <div class="field"><span class="label">Defaults</span>
+              <button type="button" class="btn" id="reset-defaults">Load the built-in defaults</button>
+              <span class="hint">Replaces all settings and rules in the form; nothing is saved until you press Save.</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="page" id="page-detection" hidden>
+        <div class="page-head"><h1>Detection rules</h1><p class="muted">The first enabled rule that matches a new process decides. <b>track</b> starts a session, <b>join</b> adds the process to a running one, <b>ignore</b> does neither. Image and parent are file names or path patterns (<code>*</code>, <code>?</code>, <code>**</code>); the command line is a regular expression.</p></div>
+        <div class="panel"><div class="rules" id="detection-rules"></div>
+          <button type="button" class="btn" id="add-detection">Add rule</button></div>
+      </section>
+
+      <section class="page" id="page-noise" hidden>
+        <div class="page-head"><h1>Noise rules</h1><p class="muted">Changes that match are listed separately in the report and never undone. Key patterns use <code>*</code>, <code>?</code> and <code>**</code>; roots can be short (HKLM, HKU). With a value pattern the rule only matches value changes.</p></div>
+        <div class="panel"><div class="rules" id="noise-rules"></div>
+          <button type="button" class="btn" id="add-noise">Add rule</button></div>
+      </section>
+    </main>
+
+    <div class="savebar" id="savebar" hidden>
+      <span id="save-msg">Unsaved changes</span>
+      <div><button type="button" class="btn ghost" id="discard">Discard</button>
+        <button type="button" class="btn primary" id="save">Save</button></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

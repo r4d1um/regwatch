@@ -95,6 +95,9 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 	r.beginOK = true
 }
 
+// Active returns the running session or nil.
+func (r *Runner) Active() *detect.Session { return r.tracker.Active() }
+
 // ProcessStopped handles an exit event.
 func (r *Runner) ProcessStopped(pid uint32, at time.Time) { r.tracker.Stop(pid, at) }
 

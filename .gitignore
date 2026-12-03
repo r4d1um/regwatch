@@ -1,0 +1,6 @@
+.tools/
+/dist/
+/regwatch
+/regwatch.exe
+*.test
+coverage.out

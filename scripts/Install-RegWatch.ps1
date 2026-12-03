@@ -186,7 +186,7 @@ function New-ScriptContext {
             Requires = [State]::BinaryInstalled
             Run = {
                 if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) {
-                    New-Service -Name $ServiceName -BinaryPathName "`"$Target`" service" -DisplayName 'RegWatch' `
+                    New-Service -Name $ServiceName -BinaryPathName "`"$Target`" service -data `"$DataDir`" -listen 127.0.0.1:$Port" -DisplayName 'RegWatch' `
                         -Description 'Documents the registry changes made by installers.' -StartupType Automatic | Out-Null
                     $script:CreatedService = $true
                 } }
@@ -201,7 +201,10 @@ function New-ScriptContext {
             # restart after 5 s on the first two failures; counter resets after a day
             Run = {
                 & sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000// | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "sc.exe failure returned $LASTEXITCODE" } } }
+                if ($LASTEXITCODE -ne 0) { throw "sc.exe failure returned $LASTEXITCODE" }
+                # also restart when the service stops itself with an error (lost ETW session)
+                & sc.exe failureflag $ServiceName 1 | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "sc.exe failureflag returned $LASTEXITCODE" } } }
         [pscustomobject]@{ State = [State]::ServiceStarted; Phase = 'Execute'
             Requires = [State]'ServiceRegistered, DataDirReady'
             Run  = { Start-Service -Name $ServiceName }

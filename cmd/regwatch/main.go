@@ -2,8 +2,9 @@
 
 // Command regwatch records which registry changes an installer makes.
 //
-// The offline parts (diff, dump) run on any platform; the Windows service
-// that watches process starts and takes the snapshots is "regwatch run".
+// The offline parts (diff, dump) run on any platform. Watching process starts
+// and taking the snapshots needs Windows: "regwatch run" in a console,
+// "regwatch service" under the Service Control Manager.
 package main
 
 import (
@@ -37,10 +38,16 @@ Usage:
       Print every key and value of a hive file.
   regwatch noise-defaults
       Print the built-in noise rules as JSON (a starting point for -noise).
-  regwatch run [-data DIR] [-grace 15s] [-max-duration 1h] [-once] [-keep-hives]
-      Windows, as administrator: watch process starts (ETW) and write a
-      report for every detected install to DIR\reports (default
-      %ProgramData%\RegWatch). Ctrl+C stops.
+  regwatch run [-data DIR] [-listen ADDR] [-grace 15s] [-max-duration 1h] [-once] [-keep-hives]
+      Windows, as administrator: watch process starts (ETW) in this console
+      and write a report for every detected install to DIR\reports (default
+      %ProgramData%\RegWatch). Web UI on http://127.0.0.1:8766/. Ctrl+C stops.
+      -grace, -max-duration and -keep-hives override the saved settings for
+      this run only.
+  regwatch service [-data DIR] [-listen ADDR]
+      The Windows service (started by the Service Control Manager; install it
+      with scripts/Install-RegWatch.ps1). Web UI on http://127.0.0.1:8765/,
+      log in DIR\regwatch.log.
   regwatch version
 
 Run "regwatch diff -h" for the diff flags.

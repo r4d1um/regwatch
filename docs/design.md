@@ -17,7 +17,12 @@ Short records of the bigger decisions: what and why.
 | `internal/snapshot` | `reg save` of the target hives | Windows (logic testable anywhere) |
 | `internal/proc` | suspend/resume a process | Windows |
 | `internal/etw` | process start/stop events | Windows |
-| `cmd/regwatch` | CLI and (later) the service | any / Windows |
+| `internal/settings` | UI-editable settings, validation, `settings.json` | any |
+| `internal/reports` | report list, retention | any |
+| `internal/watch` | main loop: events, ticks, settings reload, pruning, status | any (source injected) |
+| `internal/web` | web UI, `/healthz`, `/version`, `/metrics`, JSON API | any |
+| `internal/logring` | last log lines for the UI | any |
+| `cmd/regwatch` | CLI, console watcher, service | any / Windows |
 
 Logic packages get data passed in; I/O lives at the edges, so almost
 everything is tested on Linux with sample data.
@@ -82,10 +87,35 @@ everything is tested on Linux with sample data.
   `reg.exe`; the test runs `regwatch run -once` against it, checks the report
   and imports the undo file for the test keys to prove it reverts them.
 
+- **Service without x/sys.** `regwatch service` speaks the Service Control
+  Manager protocol directly (`StartServiceCtrlDispatcherW`,
+  `RegisterServiceCtrlHandlerExW`, `SetServiceStatus` through `syscall`),
+  so the module stays stdlib-only. It reports RUNNING only once ETW delivers
+  events; a stop finishes a running session (second snapshot, report) and
+  sends checkpoints meanwhile. If the event source fails the service stops
+  with an error and the SCM restarts it (`sc failureflag 1`).
+- **One loop for console and service.** `internal/watch` gets the event
+  channel passed in; `serve` wires ETW, the loop and the web UI. The whole
+  path runs on Linux in tests with a scripted source and the sample saver.
+  Console and service use different ETW session names and ports, so
+  `regwatch run` works next to the service.
+- **Settings apply between sessions.** The tracker holds the running session,
+  so a saved change waits until it has ended ("pending" in the UI). Flags of
+  `regwatch run` override settings in memory and are never saved. A broken
+  `settings.json` does not stop the service: it runs on the defaults, logs a
+  warning and the next save replaces the file. Saves carry the revision they
+  were based on; a stale one is refused (two browser tabs).
+- **Web UI security.** No login, so it only listens on loopback, answers only
+  Host `localhost`/loopback IPs (DNS rebinding), refuses writes with a
+  foreign `Origin` or without a JSON content type (CSRF), sends a strict CSP
+  (no inline script; report pages get inline styles and no scripts) and loads
+  nothing from other servers. Report files are served by ID with a fixed file
+  name list, never by path.
+- **Retention** deletes `report.json` first, then the folder, so a
+  half-deleted report is never listed. Incomplete folders are left alone.
+
 ## Next steps
 
-1. Windows service wrapper (`regwatch service`), local web UI with
-   `/healthz`, `/version`, `/metrics`, settings and report list.
-2. Optional per-PID registry event log (ETW `Microsoft-Windows-Kernel-Registry`)
+1. Optional per-PID registry event log (ETW `Microsoft-Windows-Kernel-Registry`)
    to attribute changes to processes.
-3. Releases: version in one place, tag + release from CI when it changes.
+2. Releases: version in one place, tag + release from CI when it changes.

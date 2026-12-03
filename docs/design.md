@@ -64,15 +64,28 @@ everything is tested on Linux with sample data.
   and retention will be editable in the service's local web UI; the defaults
   in code are only the initial values.
 
+- **ETW consumer without wrappers.** A private real-time session
+  (`StartTrace`/`EnableTraceEx2`/`OpenTrace`/`ProcessTrace`) for
+  `Microsoft-Windows-Kernel-Process`, keyword `WINEVENT_KEYWORD_PROCESS`,
+  called through `syscall` (stdlib only). Event fields are read by name with
+  `TdhGetProperty`, so new event versions (which insert fields) don't break
+  the decoder. The flush timer is 100 ms (1 s on systems without millisecond
+  flush timers) to keep the delay before the suspend short. Image paths come
+  from `QueryFullProcessImageNameW` (DOS form); if the process is already gone,
+  the kernel path from the event is mapped with `QueryDosDevice`. The command
+  line is read with `NtQueryInformationProcess(ProcessCommandLineInformation)`
+  right after the start event; it is empty for processes that exited before.
+  A stale session of the same name (left by a crash) is stopped and replaced.
+  The structure layouts are checked against the SDK sizes in a Windows test.
+- **End-to-end test on the CI runner.** `tools/fakesetup` (built as
+  `contoso-widget-setup.exe`) writes known keys directly and through a child
+  `reg.exe`; the test runs `regwatch run -once` against it, checks the report
+  and imports the undo file for the test keys to prove it reverts them.
+
 ## Next steps
 
-1. ETW consumer for `Microsoft-Windows-Kernel-Process` (private real-time
-   session; command line read via `NtQueryInformationProcess` right after the
-   start event).
-2. Windows service wrapper (`regwatch service`), local web UI with
+1. Windows service wrapper (`regwatch service`), local web UI with
    `/healthz`, `/version`, `/metrics`, settings and report list.
-3. End-to-end test on the Windows CI runner: start the service, run a small
-   fake `setup.exe` that writes known keys, check the report.
-4. Optional per-PID registry event log (ETW `Microsoft-Windows-Kernel-Registry`)
+2. Optional per-PID registry event log (ETW `Microsoft-Windows-Kernel-Registry`)
    to attribute changes to processes.
-5. Releases: version in one place, tag + release from CI when it changes.
+3. Releases: version in one place, tag + release from CI when it changes.

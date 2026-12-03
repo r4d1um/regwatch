@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// ErrAccessDenied is returned when the process may not start a trace
+// session (it needs administrator rights or LocalSystem).
+var ErrAccessDenied = errors.New("etw: starting a trace session needs administrator rights")
+
 // Kind is the event type.
 type Kind int
 
@@ -34,7 +38,3 @@ type Event struct {
 type Source interface {
 	Run(ctx context.Context, emit func(Event)) error
 }
-
-// ErrNotImplemented is returned by the ETW consumer until it is built
-// (next development step; see docs/design.md).
-var ErrNotImplemented = errors.New("etw: process event consumer not implemented yet")

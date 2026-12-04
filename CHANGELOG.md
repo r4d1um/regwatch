@@ -6,6 +6,8 @@ to main then creates the tag and the GitHub release.
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-04
+
 - Folders: optional folder event log (setting `folders.log` on the Folders
   page, `regwatch run -folder-log`): ETW `Microsoft-Windows-Kernel-File`
   runs during a session and every new folder gets the session processes
@@ -23,7 +25,6 @@ to main then creates the tag and the GitHub release.
   begins), so the first listing of a session reads from the cache instead of
   the disk (on a CI runner 7m39s cold vs. 6.4s warm). Shown on the overview
   page and as `regwatch_folder_warm_up_*` metrics.
-
 - HTML report: change rows stack on phones (below 600 px) instead of
   squeezing the value columns; empty string values show as "(empty)".
 - HTML report: the registry event log, "Writes without a listed change",

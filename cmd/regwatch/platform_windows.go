@@ -52,6 +52,7 @@ func windowsDeps(registrySession, fileSession string) session.Deps {
 			}
 			return l, nil
 		},
+		CanonPath: etw.LongPath,
 		StartFolderLog: func() (session.FolderLog, error) {
 			l, err := filelog.Start(func(ready func(), stopped func(etw.FileStats)) etw.FileSource {
 				return etw.KernelFile{SessionName: fileSession, Ready: ready, Stopped: stopped}

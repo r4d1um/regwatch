@@ -55,6 +55,9 @@ type Deps struct {
 	// none.
 	FolderLog      bool
 	StartFolderLog func() (FolderLog, error)
+	// CanonPath turns a path into the form both the listing and the folder
+	// log compare in (Windows: long names instead of 8.3); nil: as is.
+	CanonPath func(string) string
 	// OnBegin is called when a session begins, before the installer is
 	// suspended (the watch loop stops its background folder warm-up there).
 	OnBegin func()
@@ -425,7 +428,7 @@ func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) 
 			r.deps.Log("session %s: %d new and %d deleted folders (%d filtered)", s.ID,
 				len(fres.res.Added), len(fres.res.Deleted), len(rep.Folders.Noise))
 			if flogRes != nil {
-				filelog.Attribute(rep.Folders, rep.Session, *flogRes)
+				filelog.Attribute(rep.Folders, rep.Session, *flogRes, r.deps.CanonPath)
 				l := rep.Folders.Log
 				r.deps.Log("session %s: folder log: %d new folders by session processes, %d listed, %d inside listed ones",
 					s.ID, l.Watched, l.Attributed, l.Inside)

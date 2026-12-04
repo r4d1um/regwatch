@@ -4,6 +4,7 @@ package filelog
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func TestAttribute(t *testing.T) {
 		dc(9, 4120, `C:\Program Files\Contoso\old`),
 		dc(9, 4120, `C:\Temp\gone`),
 	}, Stats: Stats{Events: 100, Watched: 10, Dropped: 1, EventsLost: 3}}
-	Attribute(f, s, res)
+	Attribute(f, s, res, nil)
 
 	creators := func(c report.FolderChange) []report.Writer { return c.Creators }
 	w := creators(f.Changes[0])
@@ -107,7 +108,7 @@ func TestAttribute(t *testing.T) {
 	}
 
 	// Attributing again starts from scratch.
-	Attribute(f, s, Result{})
+	Attribute(f, s, Result{}, nil)
 	if f.Changes[0].Creators != nil || f.Log.Attributed != 0 {
 		t.Errorf("second Attribute kept old creators: %+v %+v", f.Changes[0], f.Log)
 	}
@@ -133,5 +134,18 @@ func TestStartAndFinish(t *testing.T) {
 	bad := filelogtest.Source{Err: errors.New("no ETW here")}
 	if _, err := Start(bad.New(), time.Second); err == nil {
 		t.Error("Start of a failing source: no error")
+	}
+}
+
+func TestAttributeCanon(t *testing.T) {
+	f := &report.Folders{Changes: []report.FolderChange{{Kind: report.FolderAdded, Path: `C:\Users\RUNNER~1\Temp\x\Widget`}}}
+	long := func(p string) string { return strings.Replace(p, `RUNNER~1`, `runneradmin`, 1) }
+	res := Result{Creates: []etw.DirCreated{dc(1, 7, `C:\Users\runneradmin\Temp\x\Widget`), dc(1, 7, `C:\Users\runneradmin\Temp\x\Widget\docs`)}}
+	Attribute(f, report.Session{}, res, long)
+	if w := f.Changes[0].Creators; len(w) != 1 || w[0].PID != 7 || w[0].Partial || f.Log.Inside != 1 {
+		t.Errorf("creators %+v, log %+v", w, f.Log)
+	}
+	if f.Changes[0].Path != `C:\Users\RUNNER~1\Temp\x\Widget` {
+		t.Errorf("listed path changed: %s", f.Changes[0].Path)
 	}
 }

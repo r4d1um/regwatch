@@ -16,15 +16,21 @@ const MaxUnmatched = 500
 // Attribute fills Creators of every new folder (kept and noise) from res and
 // sets f.Log. A folder created at the listed path names its creators; when
 // none did, processes that created folders inside it are listed as partial
-// creators. Paths compare case-insensitively.
-func Attribute(f *report.Folders, s report.Session, res Result) {
+// creators. Paths compare case-insensitively after canon (nil: as they
+// are), which on Windows expands 8.3 short names: a listing root may be
+// configured as C:\Users\RUNNER~1 while the log reports long names.
+func Attribute(f *report.Folders, s report.Session, res Result, canon func(string) string) {
+	if canon == nil {
+		canon = func(p string) string { return p }
+	}
+	key := func(p string) string { return strings.ToUpper(strings.TrimRight(canon(p), `\`)) }
 	byPath := map[string]*target{}
 	for _, list := range [][]report.FolderChange{f.Changes, f.Noise} {
 		for i := range list {
 			c := &list[i]
 			c.Creators = nil
 			if c.Kind == report.FolderAdded {
-				byPath[strings.ToUpper(c.Path)] = &target{c: c}
+				byPath[key(c.Path)] = &target{c: c}
 			}
 		}
 	}
@@ -32,7 +38,7 @@ func Attribute(f *report.Folders, s report.Session, res Result) {
 		Watched: res.Stats.Watched, Dropped: res.Stats.Dropped, EventsLost: res.Stats.EventsLost,
 		BuffersLost: res.Stats.BuffersLost}
 	for _, d := range res.Creates {
-		p := strings.ToUpper(strings.TrimRight(d.Path, `\`))
+		p := key(d.Path)
 		if t, ok := byPath[p]; ok {
 			t.exact = addCreator(t.exact, d, false, s)
 			log.Attributed++

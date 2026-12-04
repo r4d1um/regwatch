@@ -220,8 +220,9 @@ everything is tested on Linux with sample data.
   two generations of 8,192 entries each. The provider reports every file
   open on the system, so the payload is read from its fixed 64-bit layout
   instead of through TDH; `TestFileRawMatchesTDH` compares both on the CI
-  runner. Kernel paths are mapped to drive letters and 8.3 short names
-  (`RUNNER~1`) expanded, so paths compare with the listing. A new folder
+  runner. Kernel paths are mapped to drive letters, and both the logged and the
+  listed paths are compared with 8.3 short names (`RUNNER~1`) expanded: a
+  process or a configured root may use either form. A new folder
   names the processes that created exactly it; when none did, those that
   created folders inside it are listed as partial creators. PID windows and
   the replay ring are shared with the registry log (`internal/pidwin`).

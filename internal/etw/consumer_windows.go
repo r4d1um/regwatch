@@ -365,6 +365,9 @@ func (k KernelFile) Run(ctx context.Context, emit func(DirCreated)) error {
 	return err
 }
 
+// LongPath expands 8.3 short names in an existing path (see longPath).
+func LongPath(p string) string { return longPath(p) }
+
 // longPath expands 8.3 short names (C:\Users\RUNNER~1) to the long names
 // the folder listing reports. It needs the folder to exist; a path that
 // cannot be expanded is returned unchanged.

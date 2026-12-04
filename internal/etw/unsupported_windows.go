@@ -52,3 +52,6 @@ type KernelFile struct {
 func (KernelFile) Run(context.Context, func(DirCreated)) error {
 	return errors.New("etw: only 64-bit Windows (amd64, arm64) is supported")
 }
+
+// LongPath returns p unchanged on this platform.
+func LongPath(p string) string { return p }

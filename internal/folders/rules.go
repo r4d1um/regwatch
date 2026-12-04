@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+
+package folders
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/r4d1um/regwatch/internal/glob"
+)
+
+// Rule marks folders that Windows itself creates or removes while an
+// install runs. Like registry noise, matching folders are listed apart in
+// the report, never dropped, and never cleaned up.
+//
+// Path is a glob pattern (see package glob, "?:" matches any drive) and may
+// use %VARIABLES%. A pattern ending in "\**" also matches the folder itself.
+type Rule struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// Defaults returns the initial folder noise rules.
+func Defaults() []Rule {
+	return []Rule{
+		{Name: "msi-rollback", Path: `?:\Config.Msi`},
+		{Name: "error-reporting", Path: `?:\ProgramData\Microsoft\Windows\WER\**`},
+		{Name: "defender", Path: `?:\ProgramData\Microsoft\Windows Defender\**`},
+		{Name: "search-index", Path: `?:\ProgramData\Microsoft\Search\**`},
+		{Name: "user-shell-caches", Path: `?:\Users\*\AppData\Local\Microsoft\Windows\**`},
+		{Name: "store-app-data", Path: `?:\Users\*\AppData\Local\Packages\**`},
+		{Name: "crash-dumps", Path: `?:\Users\*\AppData\Local\CrashDumps`},
+	}
+}
+
+// DefaultRoots and DefaultExclude are the initial scan settings: the whole
+// system drive without Windows itself and the drive's system folders.
+var (
+	DefaultRoots   = []string{`%SystemDrive%\`}
+	DefaultExclude = []string{
+		`%SystemRoot%`,
+		`?:\$Recycle.Bin`,
+		`?:\System Volume Information`,
+		`?:\$WinREAgent`,
+		`?:\Recovery`,
+	}
+)
+
+// Filter is a compiled rule set.
+type Filter struct {
+	rules []Rule
+	pats  []glob.Pattern
+}
+
+// NewFilter compiles rules after expanding variables; it fails on an empty pattern.
+func NewFilter(rules []Rule, getenv func(string) string) (*Filter, error) {
+	f := &Filter{}
+	for i, r := range rules {
+		if strings.TrimSpace(r.Path) == "" {
+			return nil, fmt.Errorf("folder noise rule %d (%q): empty path pattern", i+1, r.Name)
+		}
+		f.rules = append(f.rules, r)
+		f.pats = append(f.pats, glob.Compile(Expand(r.Path, getenv)))
+	}
+	return f, nil
+}
+
+// Match returns the name of the first rule matching p.
+func (f *Filter) Match(p string) (string, bool) {
+	if f == nil {
+		return "", false
+	}
+	for i, pat := range f.pats {
+		if pat.Match(p) {
+			return f.rules[i].Name, true
+		}
+	}
+	return "", false
+}

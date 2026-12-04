@@ -33,6 +33,61 @@ type Report struct {
 	Warnings []string         `json:"warnings,omitempty"`
 	// RegistryLog is set when the optional registry event log ran.
 	RegistryLog *RegistryLog `json:"registry_log,omitempty"`
+	// Folders is set when the folder listing ran.
+	Folders *Folders `json:"folders,omitempty"`
+}
+
+// Folders lists the folders the session created or deleted, from a listing
+// of all folders below Roots before and after the session.
+type Folders struct {
+	Roots   []string      `json:"roots"`
+	Exclude []string      `json:"exclude,omitempty"`
+	Before  FolderListing `json:"before"`
+	After   FolderListing `json:"after"`
+	// Incomplete: the second listing hit the time limit, so Changes may
+	// miss new folders and deleted folders are not listed.
+	Incomplete bool           `json:"incomplete,omitempty"`
+	Changes    []FolderChange `json:"changes"`
+	Noise      []FolderChange `json:"noise"`
+}
+
+// FolderListing describes one listing.
+type FolderListing struct {
+	Dirs         int      `json:"dirs"`
+	Denied       int      `json:"denied"` // folders that could not be read; not compared
+	DeniedSample []string `json:"denied_sample,omitempty"`
+	Seconds      float64  `json:"seconds"`
+}
+
+// Folder change kinds.
+const (
+	FolderAdded   = "folder_added"
+	FolderDeleted = "folder_deleted"
+)
+
+// FolderChange is a new or deleted folder, topmost only.
+type FolderChange struct {
+	Kind  string `json:"kind"`
+	Path  string `json:"path"`
+	Files int    `json:"files"` // files inside, all levels (new folders only)
+	Dirs  int    `json:"dirs"`  // folders inside, all levels
+	Bytes int64  `json:"bytes"` // new folders only
+	Noise string `json:"noise_rule,omitempty"`
+}
+
+// CleanupFolders returns the new folders a cleanup would remove: kept
+// (not noise) added folders.
+func (r *Report) CleanupFolders() []FolderChange {
+	if r.Folders == nil {
+		return nil
+	}
+	var out []FolderChange
+	for _, c := range r.Folders.Changes {
+		if c.Kind == FolderAdded {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // RegistryLog summarizes the registry events (ETW

@@ -36,6 +36,7 @@ func parseRunFlags(args []string) (serveConfig, error) {
 	grace := fs.Duration("grace", 0, "override the grace period after the last process exited")
 	maxDur := fs.Duration("max-duration", 0, "override the maximum session length")
 	keep := fs.Bool("keep-hives", false, "keep the raw snapshot files")
+	regLog := fs.Bool("registry-log", false, "log registry events to say which process wrote each change")
 	if err := fs.Parse(args); err != nil {
 		return c, usageError{err.Error()}
 	}
@@ -44,7 +45,7 @@ func parseRunFlags(args []string) (serveConfig, error) {
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	if set["grace"] || set["max-duration"] || set["keep-hives"] {
+	if set["grace"] || set["max-duration"] || set["keep-hives"] || set["registry-log"] {
 		c.Override = func(s *settings.Settings) {
 			if set["grace"] {
 				s.Grace = settings.Duration(*grace)
@@ -54,6 +55,9 @@ func parseRunFlags(args []string) (serveConfig, error) {
 			}
 			if set["keep-hives"] {
 				s.KeepHives = *keep
+			}
+			if set["registry-log"] {
+				s.RegistryLog = *regLog
 			}
 		}
 	}

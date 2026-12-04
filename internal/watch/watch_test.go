@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
+	"github.com/r4d1um/regwatch/internal/reglog"
+	"github.com/r4d1um/regwatch/internal/reglog/reglogtest"
 	"github.com/r4d1um/regwatch/internal/report"
 	"github.com/r4d1um/regwatch/internal/reports"
 	"github.com/r4d1um/regwatch/internal/session"
@@ -237,5 +239,38 @@ func TestInvalidOverrideFailsStart(t *testing.T) {
 		Override: func(s *settings.Settings) { s.MaxDuration = 0 }})
 	if err == nil || !strings.Contains(err.Error(), "max_duration") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRegistryLogFollowsSettings(t *testing.T) {
+	starts := 0
+	e := start(t, true, func(o *Options) {
+		s := settings.Defaults()
+		s.RegistryLog = true
+		o.Store = settings.NewMemory(s)
+		o.Deps.StartRegistryLog = func() (session.RegistryLog, error) {
+			starts++
+			return reglog.Start(reglogtest.Source{Events: reglogtest.InstallScenario(t0)}.New(), time.Second)
+		}
+	})
+	e.install(t0, reglogtest.PIDSetup)
+	e.waitFor("exit event", func(s Status) bool { return s.Events == 2 })
+	e.clock.Set(t0.Add(46 * time.Second))
+	select {
+	case <-e.result:
+		e.result <- nil
+	case <-time.After(5 * time.Second):
+		t.Fatal("no report")
+	}
+	r := readReport(t, e.reports)
+	if starts != 1 || r.RegistryLog == nil || r.RegistryLog.Attributed == 0 {
+		t.Fatalf("starts %d, log %+v", starts, r.RegistryLog)
+	}
+	for _, c := range r.Changes {
+		if c.Value != nil && *c.Value == "InstallDir" {
+			if len(c.Writers) != 1 || c.Writers[0].PID != reglogtest.PIDSetup || c.Writers[0].Image != watchtest.Setup {
+				t.Errorf("InstallDir writers %+v", c.Writers)
+			}
+		}
 	}
 }

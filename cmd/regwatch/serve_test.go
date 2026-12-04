@@ -208,8 +208,17 @@ func TestParseRunFlags(t *testing.T) {
 	}
 	s := settings.Defaults()
 	c.Override(&s)
-	if time.Duration(s.Grace) != 3*time.Second || s.MaxDuration != settings.Defaults().MaxDuration || s.KeepHives {
+	if time.Duration(s.Grace) != 3*time.Second || s.MaxDuration != settings.Defaults().MaxDuration || s.KeepHives || s.RegistryLog {
 		t.Errorf("override changed %+v", s)
+	}
+	c, err = parseRunFlags([]string{"-registry-log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = settings.Defaults()
+	c.Override(&s)
+	if !s.RegistryLog || s.Grace != settings.Defaults().Grace {
+		t.Errorf("-registry-log override: %+v", s)
 	}
 	if c, _ := parseRunFlags(nil); c.Override != nil {
 		t.Error("override without flags")

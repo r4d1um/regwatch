@@ -26,3 +26,8 @@
 - `Install-RegWatch.ps1` passes `-data` and `-listen` to the service and
   restarts it when it stops with an error.
 - End-to-end test that installs, uses and stops the real service on CI.
+- Optional registry event log (setting `registry_log`, `regwatch run
+  -registry-log`): ETW `Microsoft-Windows-Kernel-Registry` runs during a
+  session and the report names the process that wrote each change
+  (`writers` per change, `registry_log` summary with unmatched writes; JSON
+  fields added, schema stays 1).

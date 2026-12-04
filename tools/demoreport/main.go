@@ -18,12 +18,16 @@ import (
 	"github.com/r4d1um/regwatch/internal/hive/hivetest"
 	"github.com/r4d1um/regwatch/internal/noise"
 	"github.com/r4d1um/regwatch/internal/proc"
+	"github.com/r4d1um/regwatch/internal/reglog"
+	"github.com/r4d1um/regwatch/internal/reglog/reglogtest"
 	"github.com/r4d1um/regwatch/internal/session"
 )
 
 func main() {
 	out := flag.String("out", "demo-report", "report directory")
+	regLog := flag.Bool("registry-log", true, "include the sample registry event log (writers per change)")
 	flag.Parse()
+	t0 := time.Date(2026, 5, 4, 9, 0, 0, 0, time.UTC)
 	work, err := os.MkdirTemp("", "regwatch-demo-")
 	if err != nil {
 		fail(err)
@@ -40,10 +44,14 @@ func main() {
 		Version:   "demo",
 		ReportDir: *out,
 		WorkDir:   work,
+		// Sample registry events for the scenario (see reglogtest).
+		RegistryLog: *regLog,
+		StartRegistryLog: func() (session.RegistryLog, error) {
+			return reglog.Start(reglogtest.Source{Events: reglogtest.InstallScenario(t0)}.New(), time.Second)
+		},
 	}, detect.NewTracker(m, detect.Config{Grace: 15 * time.Second, MaxDuration: time.Hour, EndWhen: detect.EndTree}), f)
 
 	ctx := context.Background()
-	t0 := time.Date(2026, 5, 4, 9, 0, 0, 0, time.UTC)
 	ev := func(sec int) time.Time { return t0.Add(time.Duration(sec) * time.Second) }
 	r.ProcessStarted(ctx, detect.Process{PID: 4120, PPID: 3312, Image: `C:\Users\ops\Downloads\WidgetSetup.exe`,
 		CommandLine: `"C:\Users\ops\Downloads\WidgetSetup.exe"`}, ev(0))

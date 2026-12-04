@@ -120,16 +120,34 @@ func (c *Collector) Watch(pid uint32, from time.Time) {
 }
 
 // Unwatch ends the window of a process that exited at to. Events with a
-// later time (the PID was reused) are ignored.
+// later time (the PID was reused) are ignored, and writes with a later time
+// that were replayed from the ring are dropped again.
 func (c *Collector) Unwatch(pid uint32, to time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ws := c.watched[pid]
+	open := false
 	for i := range ws {
 		if ws[i].to.IsZero() {
-			ws[i].to = to
+			ws[i].to, open = to, true
 		}
 	}
+	if !open {
+		return
+	}
+	limit := to.Add(slack)
+	kept := c.writes[:0]
+	for _, w := range c.writes {
+		if w.PID == pid && w.Time.After(limit) && !c.isWatched(pid, w.Time) {
+			c.st.Writes--
+			if w.Key == "" {
+				c.st.Unresolved--
+			}
+			continue
+		}
+		kept = append(kept, w)
+	}
+	c.writes = kept
 }
 
 // Add handles one event.

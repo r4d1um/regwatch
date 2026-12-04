@@ -16,7 +16,8 @@ Short records of the bigger decisions: what and why.
 | `internal/session` | wires tracker, suspend, snapshots, diff, report | any (side effects injected) |
 | `internal/snapshot` | `reg save` of the target hives | Windows (logic testable anywhere) |
 | `internal/proc` | suspend/resume a process | Windows |
-| `internal/etw` | process start/stop events | Windows |
+| `internal/etw` | process start/stop and registry events | Windows (decoding any) |
+| `internal/reglog` | registry write log: key paths, PID windows, attribution | any |
 | `internal/settings` | UI-editable settings, validation, `settings.json` | any |
 | `internal/reports` | report list, retention | any |
 | `internal/watch` | main loop: events, ticks, settings reload, pruning, status | any (source injected) |
@@ -114,8 +115,35 @@ everything is tested on Linux with sample data.
 - **Retention** deletes `report.json` first, then the folder, so a
   half-deleted report is never listed. Incomplete folders are left alone.
 
+- **Registry event log: attribution, not detection.** The snapshots decide
+  what changed; `Microsoft-Windows-Kernel-Registry` only says who wrote it.
+  ETW can lose events under load and the report says so, so a change
+  without a writer is still a change. The provider has no per-process
+  filter that follows a growing process tree, so it runs in its own
+  real-time session only while a session runs (keywords CreateKey, OpenKey,
+  DeleteKey, SetValueKey, DeleteValueKey = `0x7300`, no reads), and events
+  are filtered in user mode. An idle CI runner produces about 2,000 events/s.
+- **Key paths from key objects.** Set, delete-value and delete-key events
+  carry only `KeyObject`; create and open events name a key relative to
+  `BaseObject`. The collector keeps object -> path for the watched
+  processes (two generations of 100k entries, no close events needed: a
+  reused address is overwritten by the next open). Handles opened before
+  the log started (e.g. a test process's `HKCU` handle) give only the
+  trailing part of the path; such writes match changes whose key ends with
+  it and are marked partial. `\REGISTRY\USER\<sid>\Software\Classes` is
+  mapped to the `<sid>_Classes` hive the snapshot sees.
+- **Late joins.** A child's registry events can arrive before its start
+  event reaches the tracker (two ETW sessions). Events of processes that
+  are not watched yet stay in a ring (64k) and are replayed when the
+  process joins; when a process exits, writes after its exit time (PID
+  reused) are dropped again. The log starts while the installer is
+  suspended and stops after the second snapshot, so late writes count.
+- **Matching** is by kind (key added - created key, value added/changed -
+  set value, ...), key path and value name, case-insensitive. Writes that
+  left no listed change are listed separately (capped at 500).
+
 ## Next steps
 
-1. Optional per-PID registry event log (ETW `Microsoft-Windows-Kernel-Registry`)
-   to attribute changes to processes.
-2. Releases: version in one place, tag + release from CI when it changes.
+1. Releases: version in one place, tag + release from CI when it changes.
+2. Report page on phones: the fixed-width change table squeezes the value
+   columns below ~600 px.

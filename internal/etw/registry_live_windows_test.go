@@ -130,8 +130,9 @@ func TestLiveRegistryEvents(t *testing.T) {
 	for _, w := range wants {
 		found := false
 		for _, g := range res.Writes {
+			key := strings.ToUpper(g.Key)
 			if g.PID == w.pid && g.Op == w.op && strings.EqualFold(g.Value, w.value) &&
-				strings.HasSuffix(strings.ToUpper(g.Key), strings.ToUpper(`\`+w.key)) {
+				(key == strings.ToUpper(w.key) || strings.HasSuffix(key, strings.ToUpper(`\`+w.key))) {
 				found = true
 				if g.Partial || !strings.HasPrefix(g.Key, `HKU\S-1-5-`) {
 					t.Logf("note: %s %s resolved only to %q (partial=%v)", w.op, w.value, g.Key, g.Partial)

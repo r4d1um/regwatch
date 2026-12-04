@@ -138,6 +138,7 @@ func TestCollectorWindowsAndReplay(t *testing.T) {
 	s.Set(sec(2.1), 20, k, "early")
 	s.Set(sec(2.2), 30, k, "other")
 	before := s.Open(sec(0.5), 20, 0, `\REGISTRY\MACHINE\SOFTWARE\Old`, true) // older process with the same PID
+	s.Set(sec(4.5), 20, k, "after-exit")                                      // replayed, dropped again by Unwatch
 
 	c := New()
 	collect(c, s.Events)
@@ -162,7 +163,7 @@ func TestCollectorWindowsAndReplay(t *testing.T) {
 		t.Errorf("writes = %v, want %s", got, want)
 	}
 	st := c.Result().Stats
-	if st.Events != 7 || st.Watched != 4 {
+	if st.Events != 8 || st.Watched != 5 || st.Writes != 4 {
 		t.Errorf("stats = %+v", st)
 	}
 }

@@ -42,7 +42,9 @@ func TestEndToEnd(t *testing.T) {
 
 	// 1. Start the watcher and wait until ETW delivers events.
 	data := filepath.Join(dir, "data")
-	w := exec.CommandContext(ctx, regwatch, "run", "-data", data, "-grace", "3s", "-once", "-listen", "")
+	// The console run also logs registry events; the service test runs
+	// without, so both paths are covered.
+	w := exec.CommandContext(ctx, regwatch, "run", "-data", data, "-grace", "3s", "-once", "-listen", "", "-registry-log")
 	stdout, err := w.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -103,12 +105,51 @@ func TestEndToEnd(t *testing.T) {
 	if len(reports) != 1 {
 		t.Fatalf("want 1 report, found %v", reports)
 	}
-	checkInstallReport(t, reports[0], dir)
+	r := checkInstallReport(t, reports[0], dir)
+	checkWriters(t, r)
+}
+
+// checkWriters checks that the registry log named the writer of each test
+// change: fakesetup for its own writes, the child reg.exe for FromChild.
+func checkWriters(t *testing.T, r report.Report) {
+	t.Helper()
+	l := r.RegistryLog
+	if l == nil {
+		t.Fatal("no registry_log in the report although -registry-log was set")
+	}
+	t.Logf("registry log: %d events, %d of session processes, %d writes, %d attributed, %d unresolved, lost %d/%d",
+		l.Events, l.WatchedEvents, l.Writes, l.Attributed, l.Unresolved, l.EventsLost, l.BuffersLost)
+	for _, u := range l.Unmatched {
+		if strings.Contains(u.Key, "RegWatchE2E") {
+			t.Logf("unmatched write of ours: %+v", u)
+		}
+	}
+	for _, c := range r.Changes {
+		if !strings.Contains(c.Key, "RegWatchE2E") {
+			continue
+		}
+		v := ""
+		if c.Value != nil {
+			v = *c.Value
+		}
+		var names []string
+		for _, w := range c.Writers {
+			names = append(names, fmt.Sprintf("%s(%d)%s", strings.ToLower(filepath.Base(w.Image)), w.PID, map[bool]string{true: "~"}[w.Partial]))
+		}
+		t.Logf("%s %s [%s] by %v", c.Kind, c.Key, v, names)
+		want := "contoso-widget-setup.exe"
+		if v == "FromChild" || (c.Kind == "key_added" && strings.HasSuffix(c.Key, `\Child`)) {
+			want = "reg.exe"
+		}
+		if len(names) == 0 || !strings.HasPrefix(names[0], want+"(") {
+			t.Errorf("%s %s [%s]: writers %v, want %s", c.Kind, c.Key, v, names, want)
+		}
+	}
 }
 
 // checkInstallReport checks the report of one fakesetup run: session,
 // processes, the expected changes, and that its undo file reverts them.
-func checkInstallReport(t *testing.T, reportJSON, dir string) {
+func checkInstallReport(t *testing.T, reportJSON, dir string) report.Report {
 	t.Helper()
 	raw, err := os.ReadFile(reportJSON)
 	if err != nil {
@@ -229,6 +270,7 @@ func checkInstallReport(t *testing.T, reportJSON, dir string) {
 	if !exists(`HKLM\SOFTWARE\RegWatchE2E\Existing`, "Obsolete") {
 		t.Error("undo did not restore the deleted value Obsolete")
 	}
+	return r
 }
 
 // prepareKeys removes the test keys (also after the test) and creates the

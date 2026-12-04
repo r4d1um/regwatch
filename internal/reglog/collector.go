@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
+	"github.com/r4d1um/regwatch/internal/pidwin"
 )
 
 // Write is one successful registry write of a watched process.
@@ -55,16 +56,8 @@ const (
 	DefaultMaxWrites  = 50000
 	DefaultMaxObjects = 100000 // key objects per generation (two are kept)
 	DefaultRing       = 65536  // events of unwatched processes kept for replay
-	// slack allows for coarse timestamps between the process and the
-	// registry trace session.
-	slack = 50 * time.Millisecond
+	slack             = pidwin.Slack
 )
-
-type window struct{ from, to time.Time }
-
-func (w window) has(t time.Time) bool {
-	return !t.Before(w.from.Add(-slack)) && (w.to.IsZero() || !t.After(w.to.Add(slack)))
-}
 
 type keyObj struct {
 	path    string
@@ -77,11 +70,9 @@ type Collector struct {
 	MaxWrites, MaxObjects int
 
 	mu      sync.Mutex
-	watched map[uint32][]window
+	set     *pidwin.Set[etw.RegEvent]
 	objs    map[uint64]keyObj
 	oldObjs map[uint64]keyObj
-	ring    []etw.RegEvent
-	next    int
 	writes  []Write
 	st      Stats
 }
@@ -92,7 +83,7 @@ func New() *Collector { return NewSized(DefaultRing) }
 // NewSized returns a collector whose replay ring holds ring events.
 func NewSized(ring int) *Collector {
 	return &Collector{MaxWrites: DefaultMaxWrites, MaxObjects: DefaultMaxObjects,
-		watched: map[uint32][]window{}, objs: map[uint64]keyObj{}, ring: make([]etw.RegEvent, 0, ring)}
+		set: pidwin.New[etw.RegEvent](ring), objs: map[uint64]keyObj{}}
 }
 
 // Watch adds a process that started at from. Its events since then that are
@@ -100,23 +91,10 @@ func NewSized(ring int) *Collector {
 func (c *Collector) Watch(pid uint32, from time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ws := c.watched[pid]
-	for _, w := range ws {
-		if w.to.IsZero() {
-			return // already watched
-		}
-	}
-	w := window{from: from}
-	c.watched[pid] = append(ws, w)
-	n := len(c.ring)
-	for i := range n {
-		e := &c.ring[(c.next+i)%n] // oldest first once the ring is full
-		if e.PID == pid && w.has(e.Time) {
-			c.st.Watched++
-			c.process(*e)
-			e.PID = 0 // processed; never replay twice
-		}
-	}
+	c.set.Watch(pid, from, func(e etw.RegEvent) {
+		c.st.Watched++
+		c.process(e)
+	})
 }
 
 // Unwatch ends the window of a process that exited at to. Events with a
@@ -125,20 +103,13 @@ func (c *Collector) Watch(pid uint32, from time.Time) {
 func (c *Collector) Unwatch(pid uint32, to time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ws := c.watched[pid]
-	open := false
-	for i := range ws {
-		if ws[i].to.IsZero() {
-			ws[i].to, open = to, true
-		}
-	}
-	if !open {
+	if !c.set.Unwatch(pid, to) {
 		return
 	}
 	limit := to.Add(slack)
 	kept := c.writes[:0]
 	for _, w := range c.writes {
-		if w.PID == pid && w.Time.After(limit) && !c.isWatched(pid, w.Time) {
+		if w.PID == pid && w.Time.After(limit) && !c.set.Watched(pid, w.Time) {
 			c.st.Writes--
 			if w.Key == "" {
 				c.st.Unresolved--
@@ -155,29 +126,12 @@ func (c *Collector) Add(e etw.RegEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.st.Events++
-	if c.isWatched(e.PID, e.Time) {
+	if c.set.Watched(e.PID, e.Time) {
 		c.st.Watched++
 		c.process(e)
 		return
 	}
-	if cap(c.ring) == 0 || e.PID == 0 {
-		return
-	}
-	if len(c.ring) < cap(c.ring) {
-		c.ring = append(c.ring, e)
-		return
-	}
-	c.ring[c.next] = e
-	c.next = (c.next + 1) % len(c.ring)
-}
-
-func (c *Collector) isWatched(pid uint32, t time.Time) bool {
-	for _, w := range c.watched[pid] {
-		if w.has(t) {
-			return true
-		}
-	}
-	return false
+	c.set.Hold(e, e.PID, e.Time)
 }
 
 // SetLost records the trace session's losses.

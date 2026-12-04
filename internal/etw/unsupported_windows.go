@@ -37,3 +37,18 @@ type KernelRegistry struct {
 func (KernelRegistry) Run(context.Context, func(RegEvent)) error {
 	return errors.New("etw: only 64-bit Windows (amd64, arm64) is supported")
 }
+
+// DefaultFileSessionName is the name of the folder trace session.
+const DefaultFileSessionName = "RegWatch Folder Events"
+
+// KernelFile is only implemented for 64-bit Windows.
+type KernelFile struct {
+	SessionName string
+	Ready       func()
+	Stopped     func(FileStats)
+}
+
+// Run implements FileSource.
+func (KernelFile) Run(context.Context, func(DirCreated)) error {
+	return errors.New("etw: only 64-bit Windows (amd64, arm64) is supported")
+}

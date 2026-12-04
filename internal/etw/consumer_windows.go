@@ -139,7 +139,7 @@ type eventRecord struct {
 	ExtendedDataCount uint16
 	UserDataLength    uint16
 	ExtendedData      uintptr
-	UserData          uintptr
+	UserData          unsafe.Pointer
 	UserContext       uintptr
 }
 
@@ -182,6 +182,10 @@ var kernelProcessGUID = syscall.GUID{Data1: 0x22FB2CD6, Data2: 0x0E7B, Data3: 0x
 var kernelRegistryGUID = syscall.GUID{Data1: 0x70EB4F03, Data2: 0xC1DE, Data3: 0x4F73,
 	Data4: [8]byte{0xA0, 0x51, 0x33, 0xD1, 0x3D, 0x54, 0x13, 0xBD}}
 
+// Microsoft-Windows-Kernel-File {EDD08927-9CC4-4E65-B970-C2560FB5C289}.
+var kernelFileGUID = syscall.GUID{Data1: 0xEDD08927, Data2: 0x9CC4, Data3: 0x4E65,
+	Data4: [8]byte{0xB9, 0x70, 0xC2, 0x56, 0x0F, 0xB5, 0xC2, 0x89}}
+
 var (
 	advapi32 = syscall.NewLazyDLL("advapi32.dll")
 	tdh      = syscall.NewLazyDLL("tdh.dll")
@@ -208,6 +212,9 @@ const DefaultSessionName = "RegWatch Process Events"
 // DefaultRegistrySessionName is the name of the registry trace session.
 const DefaultRegistrySessionName = "RegWatch Registry Events"
 
+// DefaultFileSessionName is the name of the folder trace session.
+const DefaultFileSessionName = "RegWatch Folder Events"
+
 // KernelProcess consumes Microsoft-Windows-Kernel-Process in a private
 // real-time session (StartTrace/EnableTraceEx2/OpenTrace/ProcessTrace).
 // Image paths are DOS paths; the command line is read from the new process
@@ -231,6 +238,19 @@ type KernelRegistry struct {
 	Ready func()
 	// Stopped receives the session statistics when Run ends.
 	Stopped func(RegistryStats)
+}
+
+// KernelFile consumes Microsoft-Windows-Kernel-File (create requests and
+// their results) in its own real-time session and emits the folders that
+// were new. It runs only while a session is monitored: the provider reports
+// every file open on the system.
+type KernelFile struct {
+	// SessionName defaults to DefaultFileSessionName.
+	SessionName string
+	// Ready is called once events are being delivered.
+	Ready func()
+	// Stopped receives the session statistics when Run ends.
+	Stopped func(FileStats)
 }
 
 // The callback is created once: Windows limits the number of callbacks a
@@ -292,6 +312,63 @@ func (k KernelRegistry) Run(ctx context.Context, emit func(RegEvent)) error {
 		k.Stopped(st)
 	}
 	return err
+}
+
+// Run implements FileSource. It blocks until ctx is cancelled (returns nil)
+// or the trace fails.
+func (k KernelFile) Run(ctx context.Context, emit func(DirCreated)) error {
+	name := k.SessionName
+	if name == "" {
+		name = DefaultFileSessionName
+	}
+	devices := dosDevices()
+	c := newDirCorrelator(correlatorSize)
+	var st FileStats // only touched by the trace's callback thread until Run ends
+	out := func(d DirCreated, ok bool) {
+		if !ok {
+			return
+		}
+		st.Created++
+		if d.Time.IsZero() {
+			d.Time = time.Now().UTC()
+		}
+		d.Path = DOSPath(d.Path, devices)
+		emit(d)
+	}
+	handle := func(rec *eventRecord) {
+		h := &rec.EventHeader
+		if h.ProviderID != kernelFileGUID {
+			return
+		}
+		st.Events++
+		switch h.EventDescriptor.ID {
+		case idFileCreate:
+			if e, ok := parseFileCreate(userData(rec)); ok {
+				if e.IsDirCreate() {
+					st.DirCreates++
+				}
+				out(c.create(e, h.ProcessID, fromFiletime(h.TimeStamp)))
+			}
+		case idFileOperationEnd:
+			if e, ok := parseFileOpEnd(userData(rec)); ok {
+				out(c.end(e, fromFiletime(h.TimeStamp)))
+			}
+		}
+	}
+	ts, err := runTrace(ctx, name, provider{kernelFileGUID, traceLevelVerbose, KeywordsFile}, k.Ready, handle)
+	st.EventsLost, st.BuffersLost = ts.EventsLost, ts.BuffersLost
+	if k.Stopped != nil {
+		k.Stopped(st)
+	}
+	return err
+}
+
+// userData is the event payload; it is only valid during the callback.
+func userData(rec *eventRecord) []byte {
+	if rec.UserData == nil || rec.UserDataLength == 0 {
+		return nil
+	}
+	return unsafe.Slice((*byte)(rec.UserData), rec.UserDataLength)
 }
 
 type provider struct {
@@ -442,7 +519,7 @@ func stopSession(name string) RegistryStats {
 var propNames = map[string]*uint16{}
 
 func init() {
-	for _, n := range append([]string{"ProcessID", "ParentProcessID", "ImageName"}, regPropNames...) {
+	for _, n := range append(append([]string{"ProcessID", "ParentProcessID", "ImageName"}, regPropNames...), filePropNames...) {
 		p, _ := syscall.UTF16PtrFromString(n)
 		propNames[n] = p
 	}

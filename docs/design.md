@@ -225,6 +225,10 @@ everything is tested on Linux with sample data.
   names the processes that created exactly it; when none did, those that
   created folders inside it are listed as partial creators. PID windows and
   the replay ring are shared with the registry log (`internal/pidwin`).
+  Both logs count as started only once their first event arrived (at most
+  3 s): a real-time session drops events that come before ProcessTrace has
+  attached, and the live test lost folders created right after an earlier
+  "ready".
   Not covered: folders moved into place by a rename, and deleted folders.
 - **Links and unreadable folders.** Reparse points (junctions such as
   `Application Data`, symbolic links, mount points) are never followed and

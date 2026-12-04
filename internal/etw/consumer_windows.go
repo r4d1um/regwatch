@@ -280,7 +280,7 @@ func (k KernelProcess) Run(ctx context.Context, emit func(Event)) error {
 	}
 	devices := dosDevices()
 	handle := func(rec *eventRecord) { handleProcess(rec, devices, emit) }
-	_, err := runTrace(ctx, name, provider{kernelProcessGUID, traceLevelInformation, keywordProcess}, k.Ready, handle)
+	_, err := runTrace(ctx, name, provider{kernelProcessGUID, traceLevelInformation, keywordProcess, false}, k.Ready, handle)
 	return err
 }
 
@@ -308,7 +308,7 @@ func (k KernelRegistry) Run(ctx context.Context, emit func(RegEvent)) error {
 		}
 		emit(e)
 	}
-	st, err := runTrace(ctx, name, provider{kernelRegistryGUID, traceLevelVerbose, KeywordsRegistry}, k.Ready, handle)
+	st, err := runTrace(ctx, name, provider{kernelRegistryGUID, traceLevelVerbose, KeywordsRegistry, true}, k.Ready, handle)
 	st.Events = events.Load()
 	if k.Stopped != nil {
 		k.Stopped(st)
@@ -357,7 +357,7 @@ func (k KernelFile) Run(ctx context.Context, emit func(DirCreated)) error {
 			}
 		}
 	}
-	ts, err := runTrace(ctx, name, provider{kernelFileGUID, traceLevelVerbose, KeywordsFile}, k.Ready, handle)
+	ts, err := runTrace(ctx, name, provider{kernelFileGUID, traceLevelVerbose, KeywordsFile, true}, k.Ready, handle)
 	st.EventsLost, st.BuffersLost = ts.EventsLost, ts.BuffersLost
 	if k.Stopped != nil {
 		k.Stopped(st)
@@ -402,7 +402,16 @@ type provider struct {
 	guid     syscall.GUID
 	level    uintptr
 	keywords uint64
+	// busy: the provider reports events all the time (registry, files), so
+	// ready waits for the first one. A real-time session drops events that
+	// arrive before ProcessTrace has attached; the live tests lost folders
+	// created right after an early ready.
+	busy bool
 }
+
+// firstEventWait bounds how long a busy provider's ready waits for the
+// first event.
+const firstEventWait = 3 * time.Second
 
 // runTrace starts a private real-time session for one provider and feeds
 // its events to handle until ctx ends (nil) or the trace fails. The returned
@@ -434,8 +443,25 @@ func runTrace(ctx context.Context, name string, p provider, ready func(), handle
 		return st, fmt.Errorf("etw: EnableTraceEx2: %w", syscall.Errno(r))
 	}
 
+	var readyOnce sync.Once
+	signal := func() {
+		if ready != nil {
+			readyOnce.Do(ready)
+		}
+	}
+	h0 := handle
+	if p.busy {
+		var seen atomic.Bool
+		h0 = func(rec *eventRecord) {
+			if !seen.Load() && rec.EventHeader.ProviderID == p.guid {
+				seen.Store(true)
+				signal()
+			}
+			handle(rec)
+		}
+	}
 	id := consumerSeq.Add(1)
-	consumers.Store(id, handle)
+	consumers.Store(id, h0)
 	defer consumers.Delete(id)
 
 	logfile := eventTraceLogfile{
@@ -458,8 +484,11 @@ func runTrace(ctx context.Context, name string, p provider, ready func(), handle
 		}
 		done <- errors.New("etw: trace session ended")
 	}()
-	if ready != nil {
-		ready()
+	if !p.busy {
+		signal()
+	} else {
+		t := time.AfterFunc(firstEventWait, signal) // an idle machine: go on anyway
+		defer t.Stop()
 	}
 
 	select {

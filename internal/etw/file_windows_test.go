@@ -106,7 +106,7 @@ func TestFileRawMatchesTDH(t *testing.T) {
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		_, err := runTrace(ctx, "RegWatch Test File Raw", provider{kernelFileGUID, traceLevelVerbose, KeywordsFile},
+		_, err := runTrace(ctx, "RegWatch Test File Raw", provider{kernelFileGUID, traceLevelVerbose, KeywordsFile, true},
 			func() { close(ready) }, handle)
 		done <- err
 	}()

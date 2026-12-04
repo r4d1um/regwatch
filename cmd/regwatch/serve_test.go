@@ -105,12 +105,20 @@ func TestServeWithWebUI(t *testing.T) {
 	if get("/version", &v); v["version"] != version {
 		t.Errorf("version %v", v)
 	}
-	res, err := http.Get(base + "/metrics")
-	if err != nil {
-		t.Fatal(err)
+	// The report is listed as soon as it is on disk; the counters follow
+	// right after, so wait for them briefly.
+	var m []byte
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		res, err := http.Get(base + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _ = io.ReadAll(res.Body)
+		res.Body.Close()
+		if strings.Contains(string(m), "regwatch_reports_total 1\n") || time.Now().After(deadline) {
+			break
+		}
 	}
-	m, _ := io.ReadAll(res.Body)
-	res.Body.Close()
 	for _, want := range []string{"regwatch_reports_total 1", "regwatch_sessions_total 1", "regwatch_up 1", "regwatch_reports_stored 1"} {
 		if !strings.Contains(string(m), want+"\n") {
 			t.Errorf("metrics lack %q", want)
@@ -119,7 +127,7 @@ func TestServeWithWebUI(t *testing.T) {
 	if code := get("/reports/"+list.Reports[0].ID+"/report.html", nil); code != 200 {
 		t.Errorf("report.html: %d", code)
 	}
-	res, err = http.Get(base + "/reports/" + list.Reports[0].ID + "/cleanup.ps1")
+	res, err := http.Get(base + "/reports/" + list.Reports[0].ID + "/cleanup.ps1")
 	if err != nil {
 		t.Fatal(err)
 	}

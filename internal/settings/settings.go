@@ -113,6 +113,10 @@ type Folders struct {
 	// metadata in the cache (0: never). It also runs when the service
 	// starts.
 	WarmUp Duration `json:"warm_up"`
+	// Log records file events (ETW Kernel-File) during a session to say
+	// which process created each new folder. Off by default: it costs some
+	// CPU while a session runs.
+	Log bool `json:"log"`
 }
 
 // Defaults returns the initial settings.

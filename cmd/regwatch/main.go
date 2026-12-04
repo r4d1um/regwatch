@@ -38,16 +38,17 @@ Usage:
       Print every key and value of a hive file.
   regwatch noise-defaults
       Print the built-in noise rules as JSON (a starting point for -noise).
-  regwatch run [-data DIR] [-listen ADDR] [-grace 15s] [-max-duration 1h] [-once] [-keep-hives] [-registry-log]
+  regwatch run [-data DIR] [-listen ADDR] [-grace 15s] [-max-duration 1h] [-once] [-keep-hives] [-registry-log] [-folder-log]
                [-folders=false] [-folders-root "C:\Program Files;D:\Apps"] [-folders-limit 2m]
       Windows, as administrator: watch process starts (ETW) in this console
       and write a report for every detected install to DIR\reports (default
       %ProgramData%\RegWatch). Web UI on http://127.0.0.1:8766/. Ctrl+C stops.
-      -grace, -max-duration, -keep-hives, -registry-log and the -folders flags
+      -grace, -max-duration, -keep-hives, -registry-log, -folder-log and the -folders flags
       override the saved settings for this run only. -registry-log lists which
       process wrote each change. Folders created by the install are listed
       too (with cleanup.ps1 to remove them); -folders-root limits the listing
-      to some folders instead of the whole system drive.
+      to some folders instead of the whole system drive. -folder-log lists
+      which process created each new folder.
   regwatch service [-data DIR] [-listen ADDR]
       The Windows service (started by the Service Control Manager; install it
       with scripts/Install-RegWatch.ps1). Web UI on http://127.0.0.1:8765/,

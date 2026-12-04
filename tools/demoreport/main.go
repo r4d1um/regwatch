@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/detect"
+	"github.com/r4d1um/regwatch/internal/filelog"
+	"github.com/r4d1um/regwatch/internal/filelog/filelogtest"
 	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/folders/folderstest"
 	"github.com/r4d1um/regwatch/internal/hive/hivetest"
@@ -30,6 +32,7 @@ func main() {
 	out := flag.String("out", "demo-report", "report directory")
 	regLog := flag.Bool("registry-log", true, "include the sample registry event log (writers per change)")
 	withFolders := flag.Bool("folders", true, "include the sample folder listing (new and deleted folders, cleanup.ps1)")
+	folderLog := flag.Bool("folder-log", true, "include the sample folder event log (creators per new folder; needs -folders)")
 	flag.Parse()
 	folders.SampleWindowsEnv()
 	t0 := time.Date(2026, 5, 4, 9, 0, 0, 0, time.UTC)
@@ -65,6 +68,11 @@ func main() {
 		// Sample file system before and after the install (see folderstest).
 		FolderSetup: fs,
 		Folders:     folderstest.InstallScenario().Lister,
+		// Sample folder events for the scenario (see filelogtest).
+		FolderLog: *folderLog,
+		StartFolderLog: func() (session.FolderLog, error) {
+			return filelog.Start(filelogtest.Source{Events: filelogtest.InstallScenario(t0)}.New(), time.Second)
+		},
 	}, detect.NewTracker(m, detect.Config{Grace: 15 * time.Second, MaxDuration: time.Hour, EndWhen: detect.EndTree}), f)
 
 	ctx := context.Background()

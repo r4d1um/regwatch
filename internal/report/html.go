@@ -177,6 +177,14 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 <p class="muted">Listed {{num .Before.Dirs}} folders below <code>{{join .Roots ", "}}</code> before the session ({{secs .Before.Seconds}}) and {{num .After.Dirs}} after it ({{secs .After.Seconds}}). New folders are shown topmost only; <code>cleanup.ps1</code> moves them to the Recycle Bin (it only shows what it would do unless run with <code>-Apply</code>).</p>
 {{if .Changes}}{{template "folders" .Changes}}{{else}}<p class="muted">No new or deleted folders outside the noise filter.</p>{{end}}
 {{with .Noise}}<details><summary>Filtered as noise ({{len .}})</summary>{{template "folders" .}}</details>{{end}}
+{{with .Log}}<h2>Folder event log</h2>
+<div class="panel"><table class="stack stats"><tr class="hd"><th>Events</th><th>New folders, all processes</th><th>Of session processes</th><th>Listed new folders</th><th>Inside them</th><th>Lost</th></tr>
+<tr><td class="s" data-l="Events">{{.Events}}</td><td class="s" data-l="New folders, all processes">{{.Created}}</td><td class="s" data-l="Of session processes">{{.Watched}}{{if .Dropped}} (+{{.Dropped}} not kept){{end}}</td><td class="s" data-l="Listed new folders">{{.Attributed}}</td><td class="s" data-l="Inside them">{{.Inside}}</td><td class="s" data-l="Lost">{{.EventsLost}} events, {{.BuffersLost}} buffers</td></tr></table></div>
+<p class="muted">Which process created a folder comes from ETW file events; the listings stay the source of truth. <i>~</i> marks a process that only created folders inside it.</p>
+{{with .Unmatched}}<details><summary>New folders without a listed change ({{len .}})</summary>
+<div class="panel"><table class="proc stack"><tr class="hd"><th>Time</th><th>PID</th><th>Folder</th></tr>
+{{range .}}<tr><td class="s" data-l="Time">{{ts .Time}}</td><td class="s" data-l="PID">{{.PID}}</td><td data-l="Folder"><code>{{.Path}}</code></td></tr>{{end}}
+</table></div></details>{{end}}{{end}}
 {{if or .Before.Denied .After.Denied}}<details><summary>Folders that could not be read ({{.Before.Denied}} before, {{.After.Denied}} after; not compared)</summary>
 <div class="panel"><table class="stack"><tr class="hd"><th>Folder</th><th>Listing</th></tr>{{range denied .Before.DeniedSample .After.DeniedSample}}<tr><td><code>{{.Path}}</code></td><td class="s muted">{{.When}}</td></tr>{{end}}</table></div></details>{{end}}
 {{end}}
@@ -194,9 +202,10 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 <td class="v o{{if not .Old}} none{{end}}" data-l="Old">{{with .Old}}{{template "data" .}}{{end}}</td><td class="v w{{if not .New}} none{{end}}" data-l="New">{{with .New}}{{template "data" .}}{{end}}</td></tr>{{end}}
 </table>{{end}}</div>{{end}}{{end}}
 {{define "folders"}}<div class="panel"><table class="stack fold"><tr class="hd"><th></th><th>Folder</th><th class="r">Files</th><th class="r">Subfolders</th><th class="r">Size</th></tr>
-{{range .}}<tr><td class="s k"><span class="tag {{.Kind}}">{{flabel .Kind}}</span></td><td><code>{{.Path}}</code>{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}</td>{{if eq .Kind "folder_added"}}<td class="s r" data-l="Files">{{num .Files}}</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r" data-l="Size">{{size .Bytes}}</td>{{else}}<td class="s r none">-</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r none">-</td>{{end}}</tr>{{end}}
+{{range .}}<tr><td class="s k"><span class="tag {{.Kind}}">{{flabel .Kind}}</span></td><td><code>{{.Path}}</code>{{template "creators" .Creators}}{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}</td>{{if eq .Kind "folder_added"}}<td class="s r" data-l="Files">{{num .Files}}</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r" data-l="Size">{{size .Bytes}}</td>{{else}}<td class="s r none">-</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r none">-</td>{{end}}</tr>{{end}}
 </table></div>{{end}}
 {{define "data"}}{{if .Display}}{{.Display}}{{else}}<span class="muted">(empty)</span>{{end}}{{end}}
+{{define "creators"}}{{with .}}<span class="by">by {{range $i, $w := .}}{{if $i}}, {{end}}{{if $w.Partial}}<i title="created folders inside it only">~</i>{{end}}<b title="{{$w.Image}}">{{writer $w}}</b>{{end}}</span>{{end}}{{end}}
 {{define "writers"}}{{with .}}<span class="by">by {{range $i, $w := .}}{{if $i}}, {{end}}{{if $w.Partial}}<i title="matched by the end of the key path only">~</i>{{end}}<b title="{{$w.Image}}">{{writer $w}}</b>{{end}}</span>{{end}}{{end}}`))
 
 // WriteHTML writes the self-contained HTML report (no external resources).

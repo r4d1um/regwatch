@@ -216,6 +216,7 @@ func (l *loop) apply() error {
 	}
 	d := l.o.Deps
 	d.KeepHives, d.RegistryLog, d.FolderSetup = s.KeepHives, s.RegistryLog, c.Folders
+	d.FolderLog = c.Folders != nil && s.Folders.Log
 	d.OnBegin = l.cancelWarm
 	// new roots or limits: stop a running warm-up and warm up again soon
 	l.cancelWarm()
@@ -224,7 +225,7 @@ func (l *loop) apply() error {
 	l.cur, l.pending = s, false
 	l.o.Stats.update(func(st *Status) { st.SettingsApplied++; st.SettingsPending = false })
 	l.o.Deps.Log("settings applied: %d detection rules, %d noise rules, grace %s, end when %s, max %s, keep reports %s, registry log %s, folders %s",
-		len(s.Detection), len(s.Noise), c.Config.Grace, c.Config.EndWhen, c.Config.MaxDuration, retention(s), onOff(s.RegistryLog), folderInfo(c))
+		len(s.Detection), len(s.Noise), c.Config.Grace, c.Config.EndWhen, c.Config.MaxDuration, retention(s), onOff(s.RegistryLog), folderInfo(c, s.Folders.Log))
 	return nil
 }
 
@@ -323,7 +324,7 @@ func (l *loop) prune(now time.Time) {
 	}
 }
 
-func folderInfo(c *settings.Compiled) string {
+func folderInfo(c *settings.Compiled, log bool) string {
 	if c.Folders == nil {
 		return "off"
 	}
@@ -331,7 +332,7 @@ func folderInfo(c *settings.Compiled) string {
 	if c.Folders.WarmUp > 0 {
 		warm = "every " + settings.Duration(c.Folders.WarmUp).String()
 	}
-	return fmt.Sprintf("%s (limit %s, warm-up %s)", strings.Join(c.Folders.Config.Roots, "; "), c.Folders.Limit, warm)
+	return fmt.Sprintf("%s (limit %s, warm-up %s, folder log %s)", strings.Join(c.Folders.Config.Roots, "; "), c.Folders.Limit, warm, onOff(log))
 }
 
 // maybeWarm starts the background folder listing when no session runs and

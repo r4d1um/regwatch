@@ -350,6 +350,7 @@ function renderFolderForm() {
   $('f-folder-exclude').value = (f.exclude || []).join('\n');
   $('f-folder-limit').value = f.limit;
   $('f-folder-warm').value = f.warm_up;
+  $('f-folder-log').checked = f.log;
   $('nav-folders').textContent = f.enabled ? 'on' : 'off';
 }
 
@@ -359,6 +360,7 @@ function bindFolderForm() {
   $('f-folder-exclude').addEventListener('input', (e) => { draft.folders.exclude = lines(e.target.value); changed(); });
   $('f-folder-limit').addEventListener('input', (e) => { draft.folders.limit = e.target.value.trim(); changed(); });
   $('f-folder-warm').addEventListener('input', (e) => { draft.folders.warm_up = e.target.value.trim(); changed(); });
+  $('f-folder-log').addEventListener('change', (e) => { draft.folders.log = e.target.checked; changed(); });
 }
 
 function renderFolderNoise() {

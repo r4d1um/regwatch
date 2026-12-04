@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -139,7 +140,7 @@ type eventRecord struct {
 	ExtendedDataCount uint16
 	UserDataLength    uint16
 	ExtendedData      uintptr
-	UserData          uintptr
+	UserData          unsafe.Pointer
 	UserContext       uintptr
 }
 
@@ -182,6 +183,10 @@ var kernelProcessGUID = syscall.GUID{Data1: 0x22FB2CD6, Data2: 0x0E7B, Data3: 0x
 var kernelRegistryGUID = syscall.GUID{Data1: 0x70EB4F03, Data2: 0xC1DE, Data3: 0x4F73,
 	Data4: [8]byte{0xA0, 0x51, 0x33, 0xD1, 0x3D, 0x54, 0x13, 0xBD}}
 
+// Microsoft-Windows-Kernel-File {EDD08927-9CC4-4E65-B970-C2560FB5C289}.
+var kernelFileGUID = syscall.GUID{Data1: 0xEDD08927, Data2: 0x9CC4, Data3: 0x4E65,
+	Data4: [8]byte{0xB9, 0x70, 0xC2, 0x56, 0x0F, 0xB5, 0xC2, 0x89}}
+
 var (
 	advapi32 = syscall.NewLazyDLL("advapi32.dll")
 	tdh      = syscall.NewLazyDLL("tdh.dll")
@@ -200,6 +205,7 @@ var (
 	procNtQueryInformationProcess  = ntdll.NewProc("NtQueryInformationProcess")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 	procQueryDosDeviceW            = kernel32.NewProc("QueryDosDeviceW")
+	procGetLongPathNameW           = kernel32.NewProc("GetLongPathNameW")
 )
 
 // DefaultSessionName is the name of the private real-time trace session.
@@ -207,6 +213,9 @@ const DefaultSessionName = "RegWatch Process Events"
 
 // DefaultRegistrySessionName is the name of the registry trace session.
 const DefaultRegistrySessionName = "RegWatch Registry Events"
+
+// DefaultFileSessionName is the name of the folder trace session.
+const DefaultFileSessionName = "RegWatch Folder Events"
 
 // KernelProcess consumes Microsoft-Windows-Kernel-Process in a private
 // real-time session (StartTrace/EnableTraceEx2/OpenTrace/ProcessTrace).
@@ -231,6 +240,19 @@ type KernelRegistry struct {
 	Ready func()
 	// Stopped receives the session statistics when Run ends.
 	Stopped func(RegistryStats)
+}
+
+// KernelFile consumes Microsoft-Windows-Kernel-File (create requests and
+// their results) in its own real-time session and emits the folders that
+// were new. It runs only while a session is monitored: the provider reports
+// every file open on the system.
+type KernelFile struct {
+	// SessionName defaults to DefaultFileSessionName.
+	SessionName string
+	// Ready is called once events are being delivered.
+	Ready func()
+	// Stopped receives the session statistics when Run ends.
+	Stopped func(FileStats)
 }
 
 // The callback is created once: Windows limits the number of callbacks a
@@ -258,7 +280,7 @@ func (k KernelProcess) Run(ctx context.Context, emit func(Event)) error {
 	}
 	devices := dosDevices()
 	handle := func(rec *eventRecord) { handleProcess(rec, devices, emit) }
-	_, err := runTrace(ctx, name, provider{kernelProcessGUID, traceLevelInformation, keywordProcess}, k.Ready, handle)
+	_, err := runTrace(ctx, name, provider{kernelProcessGUID, traceLevelInformation, keywordProcess, false}, k.Ready, handle)
 	return err
 }
 
@@ -286,7 +308,7 @@ func (k KernelRegistry) Run(ctx context.Context, emit func(RegEvent)) error {
 		}
 		emit(e)
 	}
-	st, err := runTrace(ctx, name, provider{kernelRegistryGUID, traceLevelVerbose, KeywordsRegistry}, k.Ready, handle)
+	st, err := runTrace(ctx, name, provider{kernelRegistryGUID, traceLevelVerbose, KeywordsRegistry, true}, k.Ready, handle)
 	st.Events = events.Load()
 	if k.Stopped != nil {
 		k.Stopped(st)
@@ -294,11 +316,105 @@ func (k KernelRegistry) Run(ctx context.Context, emit func(RegEvent)) error {
 	return err
 }
 
+// Run implements FileSource. It blocks until ctx is cancelled (returns nil)
+// or the trace fails.
+func (k KernelFile) Run(ctx context.Context, emit func(DirCreated)) error {
+	name := k.SessionName
+	if name == "" {
+		name = DefaultFileSessionName
+	}
+	devices := dosDevices()
+	c := newDirCorrelator(correlatorSize)
+	var st FileStats // only touched by the trace's callback thread until Run ends
+	out := func(d DirCreated, ok bool) {
+		if !ok {
+			return
+		}
+		st.Created++
+		if d.Time.IsZero() {
+			d.Time = time.Now().UTC()
+		}
+		d.Path = longPath(DOSPath(d.Path, devices))
+		emit(d)
+	}
+	handle := func(rec *eventRecord) {
+		h := &rec.EventHeader
+		if h.ProviderID != kernelFileGUID {
+			return
+		}
+		st.Events++
+		switch h.EventDescriptor.ID {
+		case idFileCreate:
+			if e, ok := parseFileCreate(userData(rec)); ok {
+				if e.IsDirCreate() {
+					st.DirCreates++
+				}
+				out(c.create(e, h.ProcessID, fromFiletime(h.TimeStamp)))
+			}
+		case idFileOperationEnd:
+			if e, ok := parseFileOpEnd(userData(rec)); ok {
+				out(c.end(e, fromFiletime(h.TimeStamp)))
+			}
+		}
+	}
+	ts, err := runTrace(ctx, name, provider{kernelFileGUID, traceLevelVerbose, KeywordsFile, true}, k.Ready, handle)
+	st.EventsLost, st.BuffersLost = ts.EventsLost, ts.BuffersLost
+	if k.Stopped != nil {
+		k.Stopped(st)
+	}
+	return err
+}
+
+// LongPath expands 8.3 short names in an existing path (see longPath).
+func LongPath(p string) string { return longPath(p) }
+
+// longPath expands 8.3 short names (C:\Users\RUNNER~1) to the long names
+// the folder listing reports. It needs the folder to exist; a path that
+// cannot be expanded is returned unchanged.
+func longPath(p string) string {
+	if !strings.Contains(p, "~") || len(p) < 3 || p[1] != ':' {
+		return p
+	}
+	in, err := syscall.UTF16PtrFromString(p)
+	if err != nil {
+		return p
+	}
+	buf := make([]uint16, 512)
+	for {
+		n, _, _ := procGetLongPathNameW.Call(uintptr(unsafe.Pointer(in)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		switch {
+		case n == 0:
+			return p
+		case int(n) > len(buf):
+			buf = make([]uint16, n)
+		default:
+			return syscall.UTF16ToString(buf[:n])
+		}
+	}
+}
+
+// userData is the event payload; it is only valid during the callback.
+func userData(rec *eventRecord) []byte {
+	if rec.UserData == nil || rec.UserDataLength == 0 {
+		return nil
+	}
+	return unsafe.Slice((*byte)(rec.UserData), rec.UserDataLength)
+}
+
 type provider struct {
 	guid     syscall.GUID
 	level    uintptr
 	keywords uint64
+	// busy: the provider reports events all the time (registry, files), so
+	// ready waits for the first one. A real-time session drops events that
+	// arrive before ProcessTrace has attached; the live tests lost folders
+	// created right after an early ready.
+	busy bool
 }
+
+// firstEventWait bounds how long a busy provider's ready waits for the
+// first event.
+const firstEventWait = 3 * time.Second
 
 // runTrace starts a private real-time session for one provider and feeds
 // its events to handle until ctx ends (nil) or the trace fails. The returned
@@ -330,8 +446,25 @@ func runTrace(ctx context.Context, name string, p provider, ready func(), handle
 		return st, fmt.Errorf("etw: EnableTraceEx2: %w", syscall.Errno(r))
 	}
 
+	var readyOnce sync.Once
+	signal := func() {
+		if ready != nil {
+			readyOnce.Do(ready)
+		}
+	}
+	h0 := handle
+	if p.busy {
+		var seen atomic.Bool
+		h0 = func(rec *eventRecord) {
+			if !seen.Load() && rec.EventHeader.ProviderID == p.guid {
+				seen.Store(true)
+				signal()
+			}
+			handle(rec)
+		}
+	}
 	id := consumerSeq.Add(1)
-	consumers.Store(id, handle)
+	consumers.Store(id, h0)
 	defer consumers.Delete(id)
 
 	logfile := eventTraceLogfile{
@@ -354,8 +487,11 @@ func runTrace(ctx context.Context, name string, p provider, ready func(), handle
 		}
 		done <- errors.New("etw: trace session ended")
 	}()
-	if ready != nil {
-		ready()
+	if !p.busy {
+		signal()
+	} else {
+		t := time.AfterFunc(firstEventWait, signal) // an idle machine: go on anyway
+		defer t.Stop()
 	}
 
 	select {
@@ -442,7 +578,7 @@ func stopSession(name string) RegistryStats {
 var propNames = map[string]*uint16{}
 
 func init() {
-	for _, n := range append([]string{"ProcessID", "ParentProcessID", "ImageName"}, regPropNames...) {
+	for _, n := range append(append([]string{"ProcessID", "ParentProcessID", "ImageName"}, regPropNames...), filePropNames...) {
 		p, _ := syscall.UTF16PtrFromString(n)
 		propNames[n] = p
 	}

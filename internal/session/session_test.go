@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/detect"
+	"github.com/r4d1um/regwatch/internal/filelog"
+	"github.com/r4d1um/regwatch/internal/filelog/filelogtest"
 	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/folders/folderstest"
 	"github.com/r4d1um/regwatch/internal/hive/hivetest"
@@ -167,10 +169,16 @@ func TestFirstSnapshotFailureAbortsSession(t *testing.T) {
 // given registry log settings and returns the report.
 func runScenario(t *testing.T, enabled bool, start func() (RegistryLog, error)) report.Report {
 	t.Helper()
+	return runScenarioWith(t, func(r *Runner) { r.deps.RegistryLog, r.deps.StartRegistryLog = enabled, start })
+}
+
+// runScenarioWith runs the demo session after setup changed the runner.
+func runScenarioWith(t *testing.T, setup func(r *Runner)) report.Report {
+	t.Helper()
 	ctx := context.Background()
 	fp := &fakeProc{}
 	r, _, _ := newRunner(t, fp, false)
-	r.deps.RegistryLog, r.deps.StartRegistryLog = enabled, start
+	setup(r)
 	ev := func(sec int) time.Time { return t0.Add(time.Duration(sec) * time.Second) }
 	r.ProcessStarted(ctx, detect.Process{PID: reglogtest.PIDSetup, PPID: 3312, Image: `C:\Users\ops\Downloads\WidgetSetup.exe`}, ev(0))
 	r.ProcessStarted(ctx, detect.Process{PID: reglogtest.PIDMsiClient, PPID: reglogtest.PIDSetup, Image: `C:\Windows\System32\msiexec.exe`,
@@ -424,5 +432,83 @@ func TestOnBeginBeforeSuspendAndWarmFolders(t *testing.T) {
 	runInstall(t, r)
 	if begun != 1 {
 		t.Errorf("OnBegin called %d times", begun)
+	}
+}
+
+func creators(rep report.Report, path string) string {
+	for _, list := range [][]report.FolderChange{rep.Folders.Changes, rep.Folders.Noise} {
+		for _, c := range list {
+			if strings.EqualFold(c.Path, path) {
+				var out []string
+				for _, w := range c.Creators {
+					s := fmt.Sprintf("%d x%d", w.PID, w.Count)
+					if w.Partial {
+						s += " partial"
+					}
+					out = append(out, s)
+				}
+				return strings.Join(out, ",")
+			}
+		}
+	}
+	return "missing folder"
+}
+
+func TestFolderLogAttribution(t *testing.T) {
+	src := filelogtest.Source{Events: filelogtest.InstallScenario(t0), Lost: 1}
+	rep := runScenarioWith(t, func(r *Runner) {
+		withFolders(t, r, folderstest.InstallScenario(), time.Minute)
+		r.deps.FolderLog = true
+		r.deps.StartFolderLog = func() (FolderLog, error) { return filelog.Start(src.New(), time.Second) }
+	})
+	if rep.Folders == nil || rep.Folders.Log == nil {
+		t.Fatalf("no folder log; warnings %q", rep.Warnings)
+	}
+	for path, want := range map[string]string{
+		`C:\Program Files\Contoso\Widget`:                                        "912 x1",
+		`C:\ProgramData\Package Cache`:                                           "4120 x1",
+		`C:\Users\ops\AppData\Local\Contoso\Widget`:                              "4188 x1",
+		`C:\Users\ops\AppData\Roaming\Contoso`:                                   "4120 x1 partial",
+		`C:\Config.Msi`:                                                          "912 x1",
+		`C:\ProgramData\Microsoft\Windows\WER\ReportArchive`:                     "", // outside the session
+		`C:\Users\ops\AppData\Local\Temp\{8B2F7C11-3E5D-4A90-B6C2-7D1E9F0A4C55}`: "4120 x1",
+	} {
+		if got := creators(rep, path); got != want {
+			t.Errorf("%s: creators %q, want %q", path, got, want)
+		}
+	}
+	l := rep.Folders.Log
+	if l.Watched != 18 || l.Attributed != 7 || l.Inside != 9 || len(l.Unmatched) != 2 || l.EventsLost != 1 {
+		t.Errorf("log = %+v", l)
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "folder event log lost 1 events") {
+		t.Errorf("warnings %q", rep.Warnings)
+	}
+}
+
+func TestFolderLogOffOrUnavailable(t *testing.T) {
+	// Without the folder listing the log does not start.
+	started := false
+	rep := runScenarioWith(t, func(r *Runner) {
+		r.deps.FolderLog = true
+		r.deps.StartFolderLog = func() (FolderLog, error) { started = true; return nil, errors.New("unused") }
+	})
+	if started || rep.Folders != nil {
+		t.Errorf("folder log started without the listing: %v", rep.Folders)
+	}
+	for _, c := range []struct {
+		start func() (FolderLog, error)
+		warn  string
+	}{
+		{nil, "folder event log is not available"},
+		{func() (FolderLog, error) { return nil, errors.New("access denied") }, "could not start, no folder creators listed: access denied"},
+	} {
+		rep := runScenarioWith(t, func(r *Runner) {
+			withFolders(t, r, folderstest.InstallScenario(), time.Minute)
+			r.deps.FolderLog, r.deps.StartFolderLog = true, c.start
+		})
+		if rep.Folders == nil || rep.Folders.Log != nil || !strings.Contains(strings.Join(rep.Warnings, "\n"), c.warn) {
+			t.Errorf("folders %+v, warnings %q", rep.Folders, rep.Warnings)
+		}
 	}
 }

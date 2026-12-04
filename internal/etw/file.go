@@ -16,7 +16,10 @@ import (
 // and the create options) and OperationEnd (the result), linked by the IRP
 // address. Only the result says whether the folder was new: FILE_CREATED in
 // ExtraInformation. The two can arrive in either order (different CPU
-// buffers), so the correlator keeps both sides for a while.
+// buffers), so the correlator keeps both sides for a while. IRPs are reused
+// within milliseconds (on the CI runner one address had 22 results in a
+// second), so a result only counts when its time is not before the
+// request's: an earlier use's result that arrives late is ignored.
 
 // DirCreated is a folder a process created.
 type DirCreated struct {
@@ -127,10 +130,6 @@ func parseFileOpEnd(b []byte) (FileOpEnd, bool) {
 // (lost event) is forgotten after two generations.
 const correlatorSize = 8192
 
-// endSlack allows a result to carry a slightly earlier timestamp than its
-// request (clocks of different CPUs).
-const endSlack = 10 * time.Millisecond
-
 type pendingCreate struct {
 	pid  uint32
 	at   time.Time
@@ -156,7 +155,12 @@ func (c *dirCorrelator) create(e FileCreate, pid uint32, at time.Time) (DirCreat
 	if !e.IsDirCreate() || e.Irp == 0 {
 		return DirCreated{}, false
 	}
-	if end, ok := takeEnd(c, e.Irp); ok && !end.at.Before(at.Add(-endSlack)) {
+	if end, ok := c.ends[e.Irp]; ok && !end.at.Before(at) {
+		delete(c.ends, e.Irp)
+		return DirCreated{Time: at, PID: pid, Path: e.FileName}, true
+	}
+	if end, ok := c.oldEnds[e.Irp]; ok && !end.at.Before(at) {
+		delete(c.oldEnds, e.Irp)
 		return DirCreated{Time: at, PID: pid, Path: e.FileName}, true
 	}
 	if len(c.pending) >= c.size {
@@ -170,10 +174,12 @@ func (c *dirCorrelator) create(e FileCreate, pid uint32, at time.Time) (DirCreat
 func (c *dirCorrelator) end(e FileOpEnd, at time.Time) (DirCreated, bool) {
 	created := e.Status == 0 && e.ExtraInformation == fileCreated
 	p, ok := c.pending[e.Irp]
-	if ok {
+	if ok && !at.Before(p.at) {
 		delete(c.pending, e.Irp)
-	} else if p, ok = c.oldPending[e.Irp]; ok {
+	} else if p, ok = c.oldPending[e.Irp]; ok && !at.Before(p.at) {
 		delete(c.oldPending, e.Irp)
+	} else {
+		ok = false
 	}
 	if ok {
 		if !created {
@@ -190,16 +196,4 @@ func (c *dirCorrelator) end(e FileOpEnd, at time.Time) (DirCreated, bool) {
 		c.ends[e.Irp] = earlyEnd{at: at}
 	}
 	return DirCreated{}, false
-}
-
-func takeEnd(c *dirCorrelator, irp uint64) (earlyEnd, bool) {
-	if e, ok := c.ends[irp]; ok {
-		delete(c.ends, irp)
-		return e, true
-	}
-	if e, ok := c.oldEnds[irp]; ok {
-		delete(c.oldEnds, irp)
-		return e, true
-	}
-	return earlyEnd{}, false
 }

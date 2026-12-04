@@ -74,9 +74,14 @@ func TestDirCorrelator(t *testing.T) {
 	// Request first, then a successful result.
 	emit(c.create(FileCreate{Irp: 1, CreateOptions: optMkdir, FileName: `X:\a`}, 10, t0))
 	emit(c.end(FileOpEnd{Irp: 1, ExtraInformation: fileCreated}, t0.Add(time.Millisecond)))
-	// Result first (other CPU), slightly earlier clock.
-	emit(c.end(FileOpEnd{Irp: 2, ExtraInformation: fileCreated}, t0.Add(-5*time.Millisecond)))
+	// Result first (other CPU buffer), later timestamp.
+	emit(c.end(FileOpEnd{Irp: 2, ExtraInformation: fileCreated}, t0.Add(time.Millisecond)))
 	emit(c.create(FileCreate{Irp: 2, CreateOptions: optOpenIf, FileName: `X:\b`}, 11, t0))
+	// A result of an earlier use of the IRP, delivered late, must neither
+	// confirm nor end the request; the real result follows.
+	emit(c.create(FileCreate{Irp: 7, CreateOptions: optMkdir, FileName: `X:\c`}, 12, t0))
+	emit(c.end(FileOpEnd{Irp: 7, Status: 0xC0000035}, t0.Add(-time.Millisecond)))
+	emit(c.end(FileOpEnd{Irp: 7, ExtraInformation: fileCreated}, t0.Add(time.Millisecond)))
 	// Open-if of an existing folder: FILE_OPENED.
 	emit(c.create(FileCreate{Irp: 3, CreateOptions: optOpenIf, FileName: `X:\exists`}, 10, t0))
 	emit(c.end(FileOpEnd{Irp: 3, ExtraInformation: 1}, t0))
@@ -91,7 +96,7 @@ func TestDirCorrelator(t *testing.T) {
 	emit(c.create(FileCreate{Irp: 6, CreateOptions: optMkdir, FileName: `X:\later`}, 10, t0.Add(time.Second)))
 	emit(c.end(FileOpEnd{Irp: 6, Status: 0xC0000035}, t0.Add(time.Second)))
 
-	want := []DirCreated{{t0, 10, `X:\a`}, {t0, 11, `X:\b`}}
+	want := []DirCreated{{t0, 10, `X:\a`}, {t0, 11, `X:\b`}, {t0, 12, `X:\c`}}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}

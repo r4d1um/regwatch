@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -45,13 +46,21 @@ func TestFileRawMatchesTDH(t *testing.T) {
 		raw     FileCreate
 		tdh     map[string]uint64
 		tdhName string
+		seq     int
+		at      time.Time
+	}
+	type endSeen struct {
+		e   FileOpEnd
+		seq int
+		at  time.Time
 	}
 	var (
 		mu      sync.Mutex
 		creates []seen
 		irps    = map[uint64]bool{}
-		ends    []FileOpEnd
+		ends    []endSeen
 		tdhEnds []map[string]uint64
+		seq     int
 	)
 	num := func(rec *eventRecord, name string) uint64 {
 		b, ok := property(rec, name)
@@ -71,6 +80,7 @@ func TestFileRawMatchesTDH(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		seq++
 		switch h.EventDescriptor.ID {
 		case idFileCreate:
 			if h.ProcessID != self {
@@ -81,7 +91,7 @@ func TestFileRawMatchesTDH(t *testing.T) {
 				return
 			}
 			name, _ := property(rec, "FileName")
-			s := seen{raw: raw, tdhName: utf16z(name), tdh: map[string]uint64{}}
+			s := seen{raw: raw, tdhName: utf16z(name), tdh: map[string]uint64{}, seq: seq, at: fromFiletime(h.TimeStamp)}
 			for _, n := range []string{"Irp", "FileObject", "IssuingThreadId", "CreateOptions", "CreateAttributes", "ShareAccess"} {
 				s.tdh[n] = num(rec, n)
 			}
@@ -93,7 +103,7 @@ func TestFileRawMatchesTDH(t *testing.T) {
 			if !ok {
 				return
 			}
-			ends = append(ends, raw)
+			ends = append(ends, endSeen{raw, seq, fromFiletime(h.TimeStamp)})
 			tdhEnds = append(tdhEnds, map[string]uint64{"Irp": num(rec, "Irp"),
 				"ExtraInformation": num(rec, "ExtraInformation"), "Status": num(rec, "Status")})
 			if len(ends) > 200000 { // keep memory bounded on a busy machine
@@ -148,29 +158,49 @@ func TestFileRawMatchesTDH(t *testing.T) {
 			t.Errorf("Mkdir not seen as a folder create: options %#x", r.CreateOptions)
 		}
 	}
-	var results []FileOpEnd
+	// Replay our requests and every result of their IRPs (the addresses
+	// are reused for other operations right away) through the correlator,
+	// in arrival order: exactly one new folder, ours.
+	type ev struct {
+		seq    int
+		create *seen
+		end    *endSeen
+	}
+	var stream []ev
+	for i := range creates {
+		stream = append(stream, ev{seq: creates[i].seq, create: &creates[i]})
+	}
 	for i, e := range ends {
-		if !irps[e.Irp] {
+		if !irps[e.e.Irp] {
 			continue
 		}
 		te := tdhEnds[i]
-		if te["Irp"] != e.Irp || te["ExtraInformation"] != e.ExtraInformation || te["Status"] != uint64(e.Status) {
-			t.Errorf("OperationEnd: raw %+v, TDH %v", e, te)
+		if te["Irp"] != e.e.Irp || te["ExtraInformation"] != e.e.ExtraInformation || te["Status"] != uint64(e.e.Status) {
+			t.Errorf("OperationEnd: raw %+v, TDH %v", e.e, te)
 		}
-		t.Logf("OperationEnd: %+v", e)
-		results = append(results, e)
+		stream = append(stream, ev{seq: e.seq, end: &ends[i]})
 	}
-	created := 0
-	for _, e := range results {
-		if e.Status == 0 && e.ExtraInformation == fileCreated {
-			created++
+	sort.Slice(stream, func(i, j int) bool { return stream[i].seq < stream[j].seq })
+	c := newDirCorrelator(correlatorSize)
+	var got []DirCreated
+	for _, x := range stream {
+		var d DirCreated
+		var ok bool
+		if x.create != nil {
+			d, ok = c.create(x.create.raw, self, x.create.at)
+		} else {
+			d, ok = c.end(x.end.e, x.end.at)
 		}
+		if ok {
+			got = append(got, d)
+		}
+	}
+	t.Logf("%d results of the IRP(s) in the trace; correlator found %v", len(stream)-len(creates), got)
+	if len(got) != 1 || got[0].Path != creates[0].raw.FileName {
+		t.Errorf("correlator found %v, want exactly %s", got, creates[0].raw.FileName)
 	}
 	if long := longPath(DOSPath(creates[0].raw.FileName, dosDevices())); !strings.EqualFold(long, dir) &&
 		!strings.EqualFold(long, longPath(dir)) {
 		t.Errorf("long DOS path %q, want %q", long, longPath(dir))
-	}
-	if created != 1 {
-		t.Errorf("%d results said FILE_CREATED, want 1 (of %d results)", created, len(results))
 	}
 }

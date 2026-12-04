@@ -199,7 +199,12 @@ everything is tested on Linux with sample data.
   walk runs on a locked OS thread in `THREAD_MODE_BACKGROUND_BEGIN`, so its
   I/O has very low priority. A beginning session cancels it (`Deps.OnBegin`,
   before the installer is suspended) so it never competes with the real
-  first listing. Not chosen for now: listing without pausing the installer
+  first listing. Measured on the runner: the default roots hold 122,535 of
+  the drive's 168,000 folders (Program Files with the SDKs dominates there)
+  and took 4 min 20 s cold, 5.4 s warm; after a background warm-up of the
+  whole drive (2 min 6 s, partly warm by then) a full listing took 6.9 s.
+  So the warm-up, not the narrower roots, is what keeps the pause short.
+  Not chosen for now: listing without pausing the installer
   and catching folders created meanwhile from ETW Kernel-File events; that
   can come with the Kernel-File log that names the creating process.
 - **Links and unreadable folders.** Reparse points (junctions such as

@@ -70,6 +70,22 @@ var funcs = template.FuncMap{
 		}
 		return s
 	},
+	"flabel": func(k string) string {
+		return map[string]string{FolderAdded: "folder added", FolderDeleted: "folder deleted"}[k]
+	},
+	"size":   humanSize,
+	"num":    thousands,
+	"secs":   secs,
+	"denied": deniedList,
+	"added": func(fs []FolderChange) (n int) {
+		for _, f := range fs {
+			if f.Kind == FolderAdded {
+				n++
+			}
+		}
+		return n
+	},
+	"join": strings.Join,
 	"dur": func(a, b time.Time) string {
 		if a.IsZero() || b.IsZero() {
 			return "-"
@@ -104,6 +120,8 @@ td.v{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:bre
 .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;margin-right:6px}
 .key_added,.value_added{color:var(--add);background:var(--addbg)}.key_deleted,.value_deleted{color:var(--del);background:var(--delbg)}
 .value_changed{color:var(--chg);background:var(--chgbg)}
+.folder_added{color:var(--add);background:var(--addbg)}.folder_deleted{color:var(--del);background:var(--delbg)}
+table.fold td.r,table.fold th.r{text-align:right;white-space:nowrap}table.fold td.k{width:1%;white-space:nowrap}
 .nested{margin-left:18px}details{margin-top:24px}summary{cursor:pointer;font-weight:600}
 .proc td{font-size:13px}.stack code{word-break:break-all}code{font-family:ui-monospace,Consolas,monospace}
 .warn{border-left:4px solid var(--chg);padding:8px 12px;background:var(--panel);margin:8px 0}
@@ -122,7 +140,7 @@ table.chg td.o+td.w{margin-top:4px}
 table.stack,table.stack tbody{display:block}table.stack tr.hd{display:none}
 table.stack tr{display:block;padding:8px 12px;border-top:1px solid var(--line)}table.stack tr.hd+tr{border-top:0}
 table.stack td{display:block;border:0;padding:2px 0;min-width:0}table.stack td.s{display:inline-block;margin-right:18px}
-table.stack td.none{display:none}table.stats tr{display:grid;grid-template-columns:1fr 1fr;column-gap:12px}table.stats td.s{margin:0}
+table.stack td.none{display:none}table.stack td.r{text-align:left}table.stats tr{display:grid;grid-template-columns:1fr 1fr;column-gap:12px}table.stats td.s{margin:0}
 table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:system-ui,sans-serif;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}}
 </style>
 </head>
@@ -137,6 +155,7 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 <div class="card"><span>Values changed</span><b>{{.Summary.ValuesChanged}}</b></div>
 <div class="card"><span>Values deleted</span><b>{{.Summary.ValuesDeleted}}</b></div>
 <div class="card"><span>Filtered as noise</span><b>{{.Filtered}}</b></div>
+{{with .Folders}}<div class="card"><span>Folders added</span><b>{{added .Changes}}</b></div>{{end}}
 </div>
 {{with .RegistryLog}}<h2>Registry event log</h2>
 <div class="panel"><table class="stack stats"><tr class="hd"><th>Events</th><th>Of session processes</th><th>Writes</th><th>Matched to a change</th><th>Unknown key</th><th>Lost</th></tr>
@@ -154,6 +173,13 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 {{template "groups" .Changes}}
 {{if not .Changes}}<p class="muted">No changes outside the noise filter.</p>{{end}}
 {{with .Noise}}<details><summary>Filtered as noise ({{len .}})</summary>{{template "groups" .}}</details>{{end}}
+{{with .Folders}}<h2>Folders</h2>
+<p class="muted">Listed {{num .Before.Dirs}} folders below <code>{{join .Roots ", "}}</code> before the session ({{secs .Before.Seconds}}) and {{num .After.Dirs}} after it ({{secs .After.Seconds}}). New folders are shown topmost only; <code>cleanup.ps1</code> moves them to the Recycle Bin (it only shows what it would do unless run with <code>-Apply</code>).</p>
+{{if .Changes}}{{template "folders" .Changes}}{{else}}<p class="muted">No new or deleted folders outside the noise filter.</p>{{end}}
+{{with .Noise}}<details><summary>Filtered as noise ({{len .}})</summary>{{template "folders" .}}</details>{{end}}
+{{if or .Before.Denied .After.Denied}}<details><summary>Folders that could not be read ({{.Before.Denied}} before, {{.After.Denied}} after; not compared)</summary>
+<div class="panel"><table class="stack"><tr class="hd"><th>Folder</th><th>Listing</th></tr>{{range denied .Before.DeniedSample .After.DeniedSample}}<tr><td><code>{{.Path}}</code></td><td class="s muted">{{.When}}</td></tr>{{end}}</table></div></details>{{end}}
+{{end}}
 <h2>Compared hives</h2>
 <div class="panel"><table class="stack"><tr class="hd"><th>Mount</th><th>Before</th><th>After</th></tr>
 {{range .Hives}}<tr><td data-l="Mount"><code>{{.Mount}}</code></td><td data-l="Before"><code>{{.Before}}</code></td><td data-l="After"><code>{{.After}}</code></td></tr>{{end}}
@@ -167,10 +193,69 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 <td class="t">{{if .New}}{{.New.Type}}{{else if .Old}}{{.Old.Type}}{{end}}</td>
 <td class="v o{{if not .Old}} none{{end}}" data-l="Old">{{with .Old}}{{template "data" .}}{{end}}</td><td class="v w{{if not .New}} none{{end}}" data-l="New">{{with .New}}{{template "data" .}}{{end}}</td></tr>{{end}}
 </table>{{end}}</div>{{end}}{{end}}
+{{define "folders"}}<div class="panel"><table class="stack fold"><tr class="hd"><th></th><th>Folder</th><th class="r">Files</th><th class="r">Subfolders</th><th class="r">Size</th></tr>
+{{range .}}<tr><td class="s k"><span class="tag {{.Kind}}">{{flabel .Kind}}</span></td><td><code>{{.Path}}</code>{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}</td>{{if eq .Kind "folder_added"}}<td class="s r" data-l="Files">{{num .Files}}</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r" data-l="Size">{{size .Bytes}}</td>{{else}}<td class="s r none">-</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r none">-</td>{{end}}</tr>{{end}}
+</table></div>{{end}}
 {{define "data"}}{{if .Display}}{{.Display}}{{else}}<span class="muted">(empty)</span>{{end}}{{end}}
 {{define "writers"}}{{with .}}<span class="by">by {{range $i, $w := .}}{{if $i}}, {{end}}{{if $w.Partial}}<i title="matched by the end of the key path only">~</i>{{end}}<b title="{{$w.Image}}">{{writer $w}}</b>{{end}}</span>{{end}}{{end}}`))
 
 // WriteHTML writes the self-contained HTML report (no external resources).
 func (r *Report) WriteHTML(w io.Writer) error {
 	return page.Execute(w, r)
+}
+
+// humanSize formats bytes like Explorer does (1024-based, one decimal).
+func humanSize(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// thousands writes 312455 as "312,455".
+func thousands(n int) string {
+	s := fmt.Sprint(n)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	if neg {
+		return "-" + s
+	}
+	return s
+}
+
+// secs formats a listing time: milliseconds below a second.
+func secs(s float64) string {
+	d := time.Duration(s * float64(time.Second))
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	return d.Round(100 * time.Millisecond).String()
+}
+
+type deniedFolder struct{ Path, When string }
+
+// deniedList merges the unreadable folders of both listings, in order.
+func deniedList(before, after []string) []deniedFolder {
+	var out []deniedFolder
+	idx := map[string]int{}
+	for _, p := range before {
+		idx[strings.ToUpper(p)] = len(out)
+		out = append(out, deniedFolder{p, "before"})
+	}
+	for _, p := range after {
+		if i, ok := idx[strings.ToUpper(p)]; ok {
+			out[i].When = "before and after"
+			continue
+		}
+		out = append(out, deniedFolder{p, "after"})
+	}
+	return out
 }

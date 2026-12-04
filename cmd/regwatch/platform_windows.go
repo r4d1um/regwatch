@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
+	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/logring"
 	"github.com/r4d1um/regwatch/internal/proc"
 	"github.com/r4d1um/regwatch/internal/reglog"
@@ -39,6 +40,7 @@ func platformCommand(args []string) (bool, error) {
 
 func windowsDeps(registrySession string) session.Deps {
 	return session.Deps{Suspend: proc.Suspend, Saver: snapshot.RegSaver{}, Users: snapshot.LoadedUsers,
+		Folders: func(bool) folders.Lister { return folders.OS{} },
 		StartRegistryLog: func() (session.RegistryLog, error) {
 			l, err := reglog.Start(func(ready func(), stopped func(etw.RegistryStats)) etw.RegistrySource {
 				return etw.KernelRegistry{SessionName: registrySession, Ready: ready, Stopped: stopped}

@@ -43,7 +43,8 @@ func (s scriptSource) Run(ctx context.Context, emit func(etw.Event)) error {
 func TestServeWithWebUI(t *testing.T) {
 	data := t.TempDir()
 	// A saved grace of 0 s ends the session at the next tick.
-	if err := os.WriteFile(filepath.Join(data, "settings.json"), []byte(`{"schema":1,"grace":"0s"}`), 0o644); err != nil {
+	// The sample file system has a C: drive.
+	if err := os.WriteFile(filepath.Join(data, "settings.json"), []byte(`{"schema":1,"grace":"0s","folders":{"roots":["C:\\"]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var logBuf bytes.Buffer
@@ -117,6 +118,16 @@ func TestServeWithWebUI(t *testing.T) {
 	}
 	if code := get("/reports/"+list.Reports[0].ID+"/report.html", nil); code != 200 {
 		t.Errorf("report.html: %d", code)
+	}
+	res, err = http.Get(base + "/reports/" + list.Reports[0].ID + "/cleanup.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(ps), `C:\Program Files\Contoso\Widget`) ||
+		!strings.Contains(res.Header.Get("Content-Disposition"), `filename="cleanup-`+list.Reports[0].ID+`.ps1"`) {
+		t.Errorf("cleanup.ps1: %d %q", res.StatusCode, res.Header.Get("Content-Disposition"))
 	}
 
 	// Change a setting through the API; it is saved to the file.
@@ -210,6 +221,22 @@ func TestParseRunFlags(t *testing.T) {
 	c.Override(&s)
 	if time.Duration(s.Grace) != 3*time.Second || s.MaxDuration != settings.Defaults().MaxDuration || s.KeepHives || s.RegistryLog {
 		t.Errorf("override changed %+v", s)
+	}
+	c, err = parseRunFlags([]string{"-folders-root", ` C:\Program Files ; D:\Apps;`, "-folders-limit", "30s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = settings.Defaults()
+	s.Folders.Enabled = false
+	c.Override(&s)
+	if !s.Folders.Enabled || strings.Join(s.Folders.Roots, "|") != `C:\Program Files|D:\Apps` || time.Duration(s.Folders.Limit) != 30*time.Second {
+		t.Errorf("-folders-root override: %+v", s.Folders)
+	}
+	c, _ = parseRunFlags([]string{"-folders=false"})
+	s = settings.Defaults()
+	c.Override(&s)
+	if s.Folders.Enabled {
+		t.Error("-folders=false did not turn the listing off")
 	}
 	c, err = parseRunFlags([]string{"-registry-log"})
 	if err != nil {

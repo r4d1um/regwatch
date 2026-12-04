@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/r4d1um/regwatch/internal/settings"
 )
@@ -37,6 +38,9 @@ func parseRunFlags(args []string) (serveConfig, error) {
 	maxDur := fs.Duration("max-duration", 0, "override the maximum session length")
 	keep := fs.Bool("keep-hives", false, "keep the raw snapshot files")
 	regLog := fs.Bool("registry-log", false, "log registry events to say which process wrote each change")
+	foldersOn := fs.Bool("folders", true, "list folders before and after each session to find new and deleted folders")
+	folderRoots := fs.String("folders-root", "", `override the folders to list, separated by ";" (e.g. "C:\Program Files;D:\Apps"); turns -folders on`)
+	folderLimit := fs.Duration("folders-limit", 0, "override the longest time one folder listing may take")
 	if err := fs.Parse(args); err != nil {
 		return c, usageError{err.Error()}
 	}
@@ -45,7 +49,8 @@ func parseRunFlags(args []string) (serveConfig, error) {
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	if set["grace"] || set["max-duration"] || set["keep-hives"] || set["registry-log"] {
+	if set["grace"] || set["max-duration"] || set["keep-hives"] || set["registry-log"] ||
+		set["folders"] || set["folders-root"] || set["folders-limit"] {
 		c.Override = func(s *settings.Settings) {
 			if set["grace"] {
 				s.Grace = settings.Duration(*grace)
@@ -58,6 +63,20 @@ func parseRunFlags(args []string) (serveConfig, error) {
 			}
 			if set["registry-log"] {
 				s.RegistryLog = *regLog
+			}
+			if set["folders"] {
+				s.Folders.Enabled = *foldersOn
+			}
+			if set["folders-root"] {
+				s.Folders.Enabled, s.Folders.Roots = true, nil
+				for _, r := range strings.Split(*folderRoots, ";") {
+					if r = strings.TrimSpace(r); r != "" {
+						s.Folders.Roots = append(s.Folders.Roots, r)
+					}
+				}
+			}
+			if set["folders-limit"] {
+				s.Folders.Limit = settings.Duration(*folderLimit)
 			}
 		}
 	}

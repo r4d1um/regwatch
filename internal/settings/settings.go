@@ -2,8 +2,8 @@
 
 // Package settings holds everything the user can change in the web UI:
 // detection rules, noise rules, grace period, end mode, maximum duration,
-// retention, whether raw snapshots are kept and whether the registry event
-// log runs. The defaults in code are
+// retention, whether raw snapshots are kept, whether the registry event
+// log runs and which folders are listed. The defaults in code are
 // only the initial values; the saved file wins.
 package settings
 
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/detect"
+	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/noise"
 )
 
@@ -32,6 +33,8 @@ const (
 	MinMaxDuration   = time.Minute
 	MaxMaxDuration   = 24 * time.Hour
 	MaxRetentionDays = 3650
+	MinFolderLimit   = 5 * time.Second
+	MaxFolderLimit   = 30 * time.Minute
 )
 
 // Duration is a time.Duration written as text ("15s", "1h0m0s") in JSON.
@@ -86,6 +89,23 @@ type Settings struct {
 	RegistryLog bool          `json:"registry_log"`
 	Detection   []detect.Rule `json:"detection_rules"`
 	Noise       []noise.Rule  `json:"noise_rules"`
+	Folders     Folders       `json:"folders"`
+	// FolderNoise marks folders Windows creates on its own; listed apart
+	// and never cleaned up.
+	FolderNoise []folders.Rule `json:"folder_noise_rules"`
+}
+
+// Folders configures the folder listing before and after each session.
+type Folders struct {
+	Enabled bool `json:"enabled"`
+	// Roots and Exclude may use %VARIABLES%; Exclude entries are path
+	// patterns (* and ? in a segment, ** for any number of segments).
+	Roots   []string `json:"roots"`
+	Exclude []string `json:"exclude"`
+	// Limit is the longest one listing may take. The installer stays
+	// paused during the first one; past the limit folders are not tracked
+	// in that session.
+	Limit Duration `json:"limit"`
 }
 
 // Defaults returns the initial settings.
@@ -99,6 +119,9 @@ func Defaults() Settings {
 		RetentionDays: 90,
 		Detection:     detect.DefaultRules(),
 		Noise:         noise.Defaults(),
+		Folders: Folders{Enabled: true, Roots: append([]string(nil), folders.DefaultRoots...),
+			Exclude: append([]string(nil), folders.DefaultExclude...), Limit: Duration(2 * time.Minute)},
+		FolderNoise: folders.Defaults(),
 	}
 }
 
@@ -117,6 +140,7 @@ type Compiled struct {
 	Matcher *detect.Matcher
 	Filter  *noise.Filter
 	Config  detect.Config
+	Folders *folders.Setup // nil when the folder listing is off
 }
 
 // FieldError names the setting that is wrong, so the UI can mark it.
@@ -167,7 +191,58 @@ func (s Settings) Compile() (*Compiled, error) {
 	if err != nil {
 		return nil, &FieldError{"noise_rules", err.Error()}
 	}
-	return &Compiled{Matcher: m, Filter: f, Config: s.Config()}, nil
+	fs, err := s.compileFolders(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	return &Compiled{Matcher: m, Filter: f, Config: s.Config(), Folders: fs}, nil
+}
+
+func (s Settings) compileFolders(getenv func(string) string) (*folders.Setup, error) {
+	fo := s.Folders
+	switch {
+	case time.Duration(fo.Limit) < MinFolderLimit || time.Duration(fo.Limit) > MaxFolderLimit:
+		return nil, &FieldError{"folders.limit", fmt.Sprintf("must be between %s and %s", MinFolderLimit, Duration(MaxFolderLimit))}
+	case fo.Enabled && len(fo.Roots) == 0:
+		return nil, &FieldError{"folders.roots", "at least one folder is needed (or turn the folder listing off)"}
+	}
+	for i, r := range fo.Roots {
+		if strings.TrimSpace(r) == "" {
+			return nil, &FieldError{"folders.roots", fmt.Sprintf("line %d is empty", i+1)}
+		}
+		if strings.ContainsAny(r, "*?") {
+			return nil, &FieldError{"folders.roots", fmt.Sprintf("%q: folders to list are plain paths, patterns only work in the exclude list", r)}
+		}
+	}
+	for i, e := range fo.Exclude {
+		if strings.TrimSpace(e) == "" {
+			return nil, &FieldError{"folders.exclude", fmt.Sprintf("line %d is empty", i+1)}
+		}
+	}
+	for i, r := range s.FolderNoise {
+		field := fmt.Sprintf("folder_noise_rules[%d]", i)
+		switch {
+		case strings.TrimSpace(r.Name) == "":
+			return nil, &FieldError{field, "name is empty"}
+		case strings.TrimSpace(r.Path) == "":
+			return nil, &FieldError{field, "path pattern is empty"}
+		}
+	}
+	filter, err := folders.NewFilter(s.FolderNoise, getenv)
+	if err != nil {
+		return nil, &FieldError{"folder_noise_rules", err.Error()}
+	}
+	if !fo.Enabled {
+		return nil, nil
+	}
+	setup := &folders.Setup{Filter: filter, Limit: time.Duration(fo.Limit)}
+	for _, r := range fo.Roots {
+		setup.Config.Roots = append(setup.Config.Roots, folders.CleanRoot(folders.Expand(r, getenv)))
+	}
+	for _, e := range fo.Exclude {
+		setup.Config.Exclude = append(setup.Config.Exclude, folders.Expand(strings.TrimSpace(e), getenv))
+	}
+	return setup, nil
 }
 
 // Decode reads settings; fields missing in the input keep their defaults.
@@ -188,6 +263,9 @@ func Decode(r io.Reader) (Settings, error) {
 func (s Settings) clone() Settings {
 	s.Detection = append([]detect.Rule(nil), s.Detection...)
 	s.Noise = append([]noise.Rule(nil), s.Noise...)
+	s.Folders.Roots = append([]string(nil), s.Folders.Roots...)
+	s.Folders.Exclude = append([]string(nil), s.Folders.Exclude...)
+	s.FolderNoise = append([]folders.Rule(nil), s.FolderNoise...)
 	return s
 }
 

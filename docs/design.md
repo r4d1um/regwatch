@@ -18,6 +18,8 @@ Short records of the bigger decisions: what and why.
 | `internal/proc` | suspend/resume a process | Windows |
 | `internal/etw` | process start/stop and registry events | Windows (decoding any) |
 | `internal/reglog` | registry write log: key paths, PID windows, attribution | any |
+| `internal/folders` | folder listings before/after, compare, folder noise rules | any (lister injected) |
+| `internal/folders/folderstest` | in-memory file system, sample install scenario | any |
 | `internal/settings` | UI-editable settings, validation, `settings.json` | any |
 | `internal/reports` | report list, retention | any |
 | `internal/watch` | main loop: events, ticks, settings reload, pruning, status | any (source injected) |
@@ -165,8 +167,44 @@ everything is tested on Linux with sample data.
   is hidden by class, not by `:empty`: an empty string is a real value and
   shows as "(empty)".
 
+- **Folders: listings, not file events.** Like the registry, folders are
+  compared from a listing before and after the session, so changes made by
+  services (MSI) and anything an event log would lose are caught. Only
+  folder paths are kept from the first listing: 64-bit FNV hashes in a
+  sorted slice (a few MB for a whole drive) plus a gzip list file in the
+  work folder, streamed back to find deleted folders. New folders are
+  reported topmost only, measured (files, subfolders, bytes) during the
+  second listing. Files added to folders that already existed are not
+  tracked.
+- **Whole system drive by default**, without `%SystemRoot%`,
+  `$Recycle.Bin`, `System Volume Information`, `$WinREAgent` and
+  `Recovery`, and never RegWatch's own work and report folders. The first
+  listing runs next to `reg save` while the installer is suspended; a
+  limit (default 2 min, 5 s to 30 min) stops it, and then folders are not
+  tracked in that session instead of keeping the installer paused. The
+  second listing past the limit gives a partial result without deletions.
+  Measured on a GitHub Windows runner (`TestLiveSystemDrive`): 168,371
+  folders, 14 unreadable (Defender ATP, CapabilityAccessManager,
+  SystemData); the first listing took 7 min 39 s with a cold disk cache, the
+  second 6.4 s; no folder changed in between on the idle runner. So the
+  limit matters most right after a boot; open: keep the cache warm.
+- **Links and unreadable folders.** Reparse points (junctions such as
+  `Application Data`, symbolic links, mount points) are never followed and
+  never counted as files. A folder that cannot be read in either listing
+  is skipped in both, with everything below it, so an access problem never
+  looks like a new or deleted tree.
+- **cleanup.ps1 instead of acting.** As with `undo.reg`, RegWatch only
+  writes the script. It is a dry run unless `-Apply`, moves folders to the
+  Recycle Bin through `SHFileOperation` (`FOF_ALLOWUNDO`, no UI, so it never
+  waits on a dialog), and skips folders that are gone, became links, changed
+  since the report (count and size measured the same way as RegWatch:
+  links not followed) or are drive roots, system or profile folders. UTF-8
+  with BOM, so Windows PowerShell 5.1 reads non-ASCII paths; apostrophes,
+  typographic ones included, are doubled in the quoted paths. Tested on
+  PowerShell 5.1 and 7 in CI, and in the end-to-end tests on a real report.
+
 ## Next steps
 
-1. Report page on phones: the registry log and process tables still scroll
-   sideways inside their panels at 390 px.
+1. Folder attribution: an ETW Kernel-File log, like the registry log, to
+   say which process created each new folder.
 2. Code signing for the release binaries.

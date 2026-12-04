@@ -23,6 +23,7 @@
       <a href="#session" data-page="session">Sessions &amp; retention</a>
       <a href="#detection" data-page="detection">Detection rules <span class="count" id="nav-detection"></span></a>
       <a href="#noise" data-page="noise">Noise rules <span class="count" id="nav-noise"></span></a>
+      <a href="#folders" data-page="folders">Folders <span class="count" id="nav-folders"></span></a>
     </nav>
     <div class="side-foot" id="side-version"></div>
   </aside>
@@ -70,7 +71,7 @@
       </section>
 
       <section class="page" id="page-reports" hidden>
-        <div class="page-head"><h1>Reports</h1><p class="muted">One report per monitored install. The undo file reverts the kept changes; RegWatch never applies it by itself.</p></div>
+        <div class="page-head"><h1>Reports</h1><p class="muted">One report per monitored install. The undo file reverts the kept registry changes and cleanup.ps1 moves the new folders to the Recycle Bin; RegWatch never runs either by itself.</p></div>
         <div class="panel"><div id="report-table"></div></div>
       </section>
 
@@ -120,6 +121,31 @@
         <div class="page-head"><h1>Noise rules</h1><p class="muted">Changes that match are listed separately in the report and never undone. Key patterns use <code>*</code>, <code>?</code> and <code>**</code>; roots can be short (HKLM, HKU). With a value pattern the rule only matches value changes.</p></div>
         <div class="panel"><div class="rules" id="noise-rules"></div>
           <button type="button" class="btn" id="add-noise">Add rule</button></div>
+      </section>
+
+      <section class="page" id="page-folders" hidden>
+        <div class="page-head"><h1>Folders</h1><p class="muted">Before and after each session RegWatch lists every folder under the locations set here and reports the new and deleted ones. Each report gets a <code>cleanup.ps1</code> that moves the new folders to the Recycle Bin. Changes apply when no session is running.</p></div>
+        <div class="panels">
+          <div class="panel">
+            <div class="panel-head"><h2>Folder listing</h2></div>
+            <label class="check field" data-field="folders.enabled"><input type="checkbox" id="f-folders"> <span><b>Track the folders an install creates</b><br><span class="hint">The installer stays paused while the first listing runs (next to the registry snapshot).</span></span></label>
+            <label class="field" data-field="folders.roots"><span class="label">Folders to list (one per line)</span>
+              <textarea id="f-folder-roots" rows="3" spellcheck="false" placeholder="%SystemDrive%\"></textarea>
+              <span class="hint">Everything below them is listed. Variables like <code>%SystemDrive%</code> or <code>%ProgramFiles%</code> work. Links (junctions) are never followed.</span></label>
+            <label class="field" data-field="folders.exclude"><span class="label">Leave out (one pattern per line)</span>
+              <textarea id="f-folder-exclude" rows="6" spellcheck="false" placeholder="%SystemRoot%"></textarea>
+              <span class="hint">Not listed at all, with everything below. <code>*</code> and <code>?</code> match within a name, <code>**</code> any number of folders, <code>?:</code> any drive.</span></label>
+            <label class="field" data-field="folders.limit"><span class="label">Longest time for one listing</span>
+              <input type="text" id="f-folder-limit" spellcheck="false" placeholder="2m">
+              <span class="hint">5s to 30m. If the first listing takes longer, folders are not tracked in that session and the installer goes on.</span></label>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Folder noise rules</h2></div>
+            <p class="muted small">Folders Windows creates on its own. Matching folders are listed apart in the report and never cleaned up. A pattern ending in <code>\**</code> also matches the folder itself.</p>
+            <div class="rules" id="folder-noise-rules"></div>
+            <button type="button" class="btn" id="add-folder-noise">Add rule</button>
+          </div>
+        </div>
       </section>
     </main>
 

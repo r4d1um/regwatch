@@ -11,6 +11,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/r4d1um/regwatch/internal/folders"
 	"log"
 	"net/http"
 	"os"
@@ -31,6 +32,7 @@ func main() {
 	data := flag.String("data", filepath.Join(os.TempDir(), "regwatch-demo"), "directory for the sample reports")
 	unhealthy := flag.Bool("unhealthy", false, "show the event source as stopped")
 	flag.Parse()
+	folders.SampleWindowsEnv()
 
 	now := time.Now().UTC().Truncate(time.Second)
 	reportDir := filepath.Join(*data, "reports")
@@ -87,6 +89,7 @@ func install(reportDir string, end time.Time, image string, logs *logring.Ring) 
 	d.Version = "0.2.0-demo"
 	s := settings.Defaults()
 	c, _ := s.Compile()
+	d.FolderSetup = c.Folders
 	r := session.New(d, detect.NewTracker(c.Matcher, c.Config), c.Filter)
 	ctx := context.Background()
 	start := end.Add(-90 * time.Second)

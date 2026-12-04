@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
+	"github.com/r4d1um/regwatch/internal/folders/folderstest"
 	"github.com/r4d1um/regwatch/internal/hive/hivetest"
 	"github.com/r4d1um/regwatch/internal/proc"
 	"github.com/r4d1um/regwatch/internal/session"
@@ -48,6 +49,7 @@ func Deps(reportDir, workDir string, log func(string, ...any)) session.Deps {
 		Version:   "test",
 		ReportDir: reportDir,
 		WorkDir:   workDir,
+		Folders:   folderstest.InstallScenario().Lister,
 	}
 }
 

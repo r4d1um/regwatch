@@ -74,10 +74,13 @@ func TestEndToEndService(t *testing.T) {
 		t.Errorf("version %v, want %q", v, version)
 	}
 
-	// 2. Shorten the grace period through the settings API.
+	// 2. Shorten the grace period and list folders only below the test
+	// folder, through the settings API.
+	froot := prepareFolders(t, dir)
 	var doc map[string]any
 	getJSON(t, "/api/settings", &doc)
 	doc["settings"].(map[string]any)["grace"] = "3s"
+	doc["settings"].(map[string]any)["folders"].(map[string]any)["roots"] = []string{froot}
 	if code, body := putJSON(t, "/api/settings", doc); code != 200 {
 		t.Fatalf("put settings: %d %s", code, body)
 	}
@@ -94,7 +97,9 @@ func TestEndToEndService(t *testing.T) {
 	}
 
 	// 3. Install, wait for the report.
-	out, err = exec.CommandContext(ctx, setup).CombinedOutput()
+	fs := exec.CommandContext(ctx, setup)
+	fs.Env = append(os.Environ(), "REGWATCH_E2E_FOLDERS="+froot)
+	out, err = fs.CombinedOutput()
 	t.Logf("fakesetup: %s", strings.TrimSpace(string(out)))
 	if err != nil {
 		t.Fatalf("fakesetup: %v", err)
@@ -111,7 +116,8 @@ func TestEndToEndService(t *testing.T) {
 		t.Fatalf("want 1 report, got %+v", list.Reports)
 	}
 	id := list.Reports[0].ID
-	checkInstallReport(t, filepath.Join(data, "reports", id, "report.json"), dir)
+	r := checkInstallReport(t, filepath.Join(data, "reports", id, "report.json"), dir)
+	checkFolders(t, r, filepath.Join(data, "reports", id, "report.json"), froot)
 	if code := getJSON(t, "/reports/"+id+"/report.html", nil); code != 200 {
 		t.Errorf("report.html over HTTP: %d", code)
 	}

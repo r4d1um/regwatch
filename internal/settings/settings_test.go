@@ -24,6 +24,30 @@ func TestDefaultsCompile(t *testing.T) {
 	}
 }
 
+func TestFoldersCompile(t *testing.T) {
+	s := Defaults()
+	env := map[string]string{"SystemDrive": "C:", "SystemRoot": `C:\Windows`}
+	fs, err := s.compileFolders(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fs.Config.Roots, "|"); got != `C:\` {
+		t.Errorf("roots %q", got)
+	}
+	if fs.Config.Exclude[0] != `C:\Windows` || fs.Limit != 2*time.Minute {
+		t.Errorf("setup %+v", fs)
+	}
+	if r, ok := fs.Filter.Match(`C:\Config.Msi`); !ok || r != "msi-rollback" {
+		t.Errorf("filter: %q %v", r, ok)
+	}
+
+	// Off: no setup, but the rules are still checked.
+	s.Folders.Enabled, s.Folders.Roots = false, nil
+	if fs, err := s.compileFolders(os.Getenv); err != nil || fs != nil {
+		t.Errorf("disabled: %v %v", fs, err)
+	}
+}
+
 func TestDurationJSON(t *testing.T) {
 	b, _ := json.Marshal(Duration(90 * time.Second))
 	if string(b) != `"1m30s"` {
@@ -48,17 +72,24 @@ func TestDurationJSON(t *testing.T) {
 
 func TestCompileRejects(t *testing.T) {
 	cases := map[string]func(*Settings){
-		"grace":            func(s *Settings) { s.Grace = Duration(11 * time.Minute) },
-		"max_duration":     func(s *Settings) { s.MaxDuration = Duration(time.Second) },
-		"end_when":         func(s *Settings) { s.EndWhen = "never" },
-		"retention_days":   func(s *Settings) { s.RetentionDays = -1 },
-		"detection_rules[": func(s *Settings) { s.Detection[0].Name = "" },
-		"twice":            func(s *Settings) { s.Detection[1].Name = strings.ToUpper(s.Detection[0].Name) },
-		"action":           func(s *Settings) { s.Detection[0].Action = "watch" },
-		"image pattern":    func(s *Settings) { s.Detection[0].Image = " " },
-		"detection_rules:": func(s *Settings) { s.Detection[0].CommandLine = "(" },
-		"noise_rules[":     func(s *Settings) { s.Noise[0].Name = "" },
-		"noise_rules:":     func(s *Settings) { s.Noise[0].Key = "" },
+		"grace":                       func(s *Settings) { s.Grace = Duration(11 * time.Minute) },
+		"max_duration":                func(s *Settings) { s.MaxDuration = Duration(time.Second) },
+		"end_when":                    func(s *Settings) { s.EndWhen = "never" },
+		"retention_days":              func(s *Settings) { s.RetentionDays = -1 },
+		"detection_rules[":            func(s *Settings) { s.Detection[0].Name = "" },
+		"twice":                       func(s *Settings) { s.Detection[1].Name = strings.ToUpper(s.Detection[0].Name) },
+		"action":                      func(s *Settings) { s.Detection[0].Action = "watch" },
+		"image pattern":               func(s *Settings) { s.Detection[0].Image = " " },
+		"detection_rules:":            func(s *Settings) { s.Detection[0].CommandLine = "(" },
+		"noise_rules[":                func(s *Settings) { s.Noise[0].Name = "" },
+		"noise_rules:":                func(s *Settings) { s.Noise[0].Key = "" },
+		"folders.limit":               func(s *Settings) { s.Folders.Limit = Duration(time.Second) },
+		"folders.roots: at least":     func(s *Settings) { s.Folders.Roots = nil },
+		"folders.roots: line 2":       func(s *Settings) { s.Folders.Roots = append(s.Folders.Roots, " ") },
+		"patterns only":               func(s *Settings) { s.Folders.Roots = []string{`C:\Users\*`} },
+		"folders.exclude":             func(s *Settings) { s.Folders.Exclude = append(s.Folders.Exclude, "") },
+		"folder_noise_rules[0]: name": func(s *Settings) { s.FolderNoise[0].Name = "" },
+		"folder_noise_rules[1]: path": func(s *Settings) { s.FolderNoise[1].Path = " " },
 	}
 	for want, mutate := range cases {
 		s := Defaults()
@@ -164,7 +195,8 @@ func TestPartialFileKeepsOtherDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := st.Get()
-	if time.Duration(s.Grace) != 30*time.Second || s.RetentionDays != 90 || len(s.Noise) == 0 {
+	if time.Duration(s.Grace) != 30*time.Second || s.RetentionDays != 90 || len(s.Noise) == 0 ||
+		!s.Folders.Enabled || len(s.Folders.Roots) == 0 || len(s.FolderNoise) == 0 {
 		t.Errorf("got %+v", s)
 	}
 }

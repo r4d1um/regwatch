@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -84,6 +85,30 @@ func install() error {
 	out, err := exec.Command("reg.exe", "add", `HKLM\SOFTWARE\RegWatchE2E\Child`, "/v", "FromChild", "/d", "yes", "/f").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("reg add: %w: %s", err, out)
+	}
+	if root := os.Getenv("REGWATCH_E2E_FOLDERS"); root != "" {
+		return folders(root)
+	}
+	return nil
+}
+
+func folders(root string) error {
+	files := map[string]int{`Contoso Widget\widget.dll`: 1000, `Contoso Widget\docs\readme.txt`: 10}
+	for name, size := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+			return err
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(root, "Doomed")); err != nil {
+		return err
+	}
+	out, err := exec.Command("cmd.exe", "/c", "mkdir", filepath.Join(root, "FromChild")).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mkdir: %w: %s", err, out)
 	}
 	return nil
 }

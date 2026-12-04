@@ -39,12 +39,15 @@ func TestEndToEnd(t *testing.T) {
 	build(t, setup, "../../tools/fakesetup")
 
 	prepareKeys(t)
+	froot := prepareFolders(t, dir)
 
 	// 1. Start the watcher and wait until ETW delivers events.
 	data := filepath.Join(dir, "data")
 	// The console run also logs registry events; the service test runs
-	// without, so both paths are covered.
-	w := exec.CommandContext(ctx, regwatch, "run", "-data", data, "-grace", "3s", "-once", "-listen", "", "-registry-log")
+	// without, so both paths are covered. Folders are listed only below
+	// the test folder (the live test in internal/folders lists the drive).
+	w := exec.CommandContext(ctx, regwatch, "run", "-data", data, "-grace", "3s", "-once", "-listen", "", "-registry-log",
+		"-folders-root", froot)
 	stdout, err := w.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +82,9 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// 2. Run the fake installer.
-	out, err := exec.CommandContext(ctx, setup).CombinedOutput()
+	sc := exec.CommandContext(ctx, setup)
+	sc.Env = append(os.Environ(), "REGWATCH_E2E_FOLDERS="+froot)
+	out, err := sc.CombinedOutput()
 	t.Logf("fakesetup: %s", strings.TrimSpace(string(out)))
 	if err != nil {
 		_ = w.Process.Kill()
@@ -107,6 +112,77 @@ func TestEndToEnd(t *testing.T) {
 	}
 	r := checkInstallReport(t, reports[0], dir)
 	checkWriters(t, r)
+	checkFolders(t, r, reports[0], froot)
+}
+
+// prepareFolders creates the test folder with a folder fakesetup keeps
+// and one it deletes.
+func prepareFolders(t *testing.T, dir string) string {
+	t.Helper()
+	root := filepath.Join(dir, "fsroot")
+	for _, p := range []string{`Existing\keep.txt`, `Doomed\sub\gone.txt`} {
+		full := filepath.Join(root, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// checkFolders checks the folder changes of fakesetup and runs the
+// report's cleanup.ps1: a dry run first, then -Apply.
+func checkFolders(t *testing.T, r report.Report, reportJSON, root string) {
+	t.Helper()
+	if r.Folders == nil {
+		t.Fatalf("no folders in the report; warnings %q", r.Warnings)
+	}
+	f := r.Folders
+	t.Logf("folders: before %+v, after %+v", f.Before, f.After)
+	got := map[string]report.FolderChange{}
+	for _, c := range f.Changes {
+		t.Logf("%s %s files=%d dirs=%d bytes=%d", c.Kind, c.Path, c.Files, c.Dirs, c.Bytes)
+		got[c.Kind+" "+strings.ToLower(c.Path)] = c
+	}
+	for _, c := range f.Noise {
+		t.Errorf("own folder filtered as noise: %+v", c)
+	}
+	key := func(kind, name string) string { return kind + " " + strings.ToLower(filepath.Join(root, name)) }
+	if c, ok := got[key("folder_added", "Contoso Widget")]; !ok || c.Files != 2 || c.Dirs != 1 || c.Bytes != 1010 {
+		t.Errorf("Contoso Widget: %+v (found %v)", c, ok)
+	}
+	if _, ok := got[key("folder_added", "FromChild")]; !ok {
+		t.Error("folder of the child cmd.exe missing")
+	}
+	if c, ok := got[key("folder_deleted", "Doomed")]; !ok || c.Dirs != 1 {
+		t.Errorf("Doomed: %+v (found %v)", c, ok)
+	}
+	if len(f.Changes) != 3 {
+		t.Errorf("want exactly 3 folder changes below the test folder, got %d", len(f.Changes))
+	}
+
+	script := filepath.Join(filepath.Dir(reportJSON), "cleanup.ps1")
+	run := func(args ...string) string {
+		out, err := exec.Command("powershell.exe", append([]string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script}, args...)...).CombinedOutput()
+		t.Logf("cleanup.ps1 %v:\n%s", args, out)
+		if err != nil {
+			t.Fatalf("cleanup.ps1 %v: %v", args, err)
+		}
+		return string(out)
+	}
+	exists := func(name string) bool { _, err := os.Stat(filepath.Join(root, name)); return err == nil }
+	if out := run(); !strings.Contains(out, "Dry run") || !exists(`Contoso Widget\widget.dll`) {
+		t.Error("dry run changed something")
+	}
+	run("-Apply")
+	if exists("Contoso Widget") || exists("FromChild") {
+		t.Error("cleanup.ps1 -Apply left a new folder")
+	}
+	if !exists(`Existing\keep.txt`) {
+		t.Error("cleanup.ps1 touched a folder that existed before")
+	}
 }
 
 // checkWriters checks that the registry log named the writer of each test

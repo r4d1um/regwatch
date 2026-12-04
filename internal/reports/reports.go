@@ -27,6 +27,14 @@ type Entry struct {
 	Changes  int              `json:"changes"`
 	Filtered int              `json:"filtered"`
 	Warnings int              `json:"warnings"`
+	// Folders is set when the session listed folders.
+	Folders *FolderCount `json:"folders,omitempty"`
+}
+
+// FolderCount counts the folder changes of a report (noise left out).
+type FolderCount struct {
+	Added   int `json:"added"`
+	Deleted int `json:"deleted"`
 }
 
 // head is the part of report.json the list needs.
@@ -44,6 +52,11 @@ type head struct {
 	Filtered int               `json:"filtered_count"`
 	Changes  []json.RawMessage `json:"changes"`
 	Warnings []string          `json:"warnings"`
+	Folders  *struct {
+		Changes []struct {
+			Kind string `json:"kind"`
+		} `json:"changes"`
+	} `json:"folders"`
 }
 
 var idRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -111,6 +124,17 @@ func Read(dir, id string) (Entry, error) {
 		Summary: h.Summary, Changes: len(h.Changes), Filtered: h.Filtered, Warnings: len(h.Warnings)}
 	if len(h.Session.Processes) > 0 {
 		e.Root = h.Session.Processes[0].Image
+	}
+	if h.Folders != nil {
+		e.Folders = &FolderCount{}
+		for _, c := range h.Folders.Changes {
+			switch c.Kind {
+			case "folder_added":
+				e.Folders.Added++
+			case "folder_deleted":
+				e.Folders.Deleted++
+			}
+		}
 	}
 	return e, nil
 }

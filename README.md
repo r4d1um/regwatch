@@ -148,16 +148,27 @@ started, so the start of the path is unknown.
 
 ### Folders and cleanup.ps1
 
-The Folders page of the web UI sets what is listed (default: all of
-`%SystemDrive%\`), what is left out, the longest time one listing may take
-(default 2 minutes) and folder noise rules (MSI rollback, error reporting,
-shell caches, …). The installer stays paused while the first listing runs
-(at the same time as the registry snapshot); how long that takes depends on
-the number of folders and the disk cache: on a CI runner with 168,000
-folders it took 6 s with a warm cache, but almost 8 minutes on the first
-read after boot. If the first listing takes longer than the limit, folders are not
-tracked in that session and the report says so. Folders that cannot be read
-are skipped in both listings, so they never show up as new or deleted.
+The Folders page of the web UI sets what is listed, what is left out, the
+longest time one listing may take (default 2 minutes), how often the folders
+are warmed up between sessions (default every 3 hours) and folder noise rules
+(MSI rollback, error reporting, shell caches, …). By default RegWatch lists
+`%ProgramFiles%`, `%ProgramFiles(x86)%`, `%ProgramData%` and
+`%SystemDrive%\Users` in full, plus `%SystemDrive%\*`: a root ending in `\*`
+records only the folders directly in it, so a new `C:\Tool` is still found
+and measured without listing the rest of the drive.
+
+The installer stays paused while the first listing runs (at the same time as
+the registry snapshot); how long that takes depends on the number of folders
+and the disk cache: on a CI runner with 168,000 folders on C:\ it took 6 s
+with a warm cache, but almost 8 minutes on the first read after boot. So
+RegWatch lists the folders once in the background when the service starts
+and again whenever the last listing (or session) is older than the warm-up
+interval, with background I/O priority, and stops that as soon as an install
+begins. If the first listing still takes longer than the limit, folders are
+not tracked in that session and the report says so. Folders that cannot be
+read are skipped in both listings, so they never show up as new or deleted.
+The overview page and `/metrics` (`regwatch_folder_warm_up_*`) show the last
+warm-up.
 
 Each report then has a `cleanup.ps1`:
 

@@ -130,14 +130,17 @@
             <div class="panel-head"><h2>Folder listing</h2></div>
             <label class="check field" data-field="folders.enabled"><input type="checkbox" id="f-folders"> <span><b>Track the folders an install creates</b><br><span class="hint">The installer stays paused while the first listing runs (next to the registry snapshot).</span></span></label>
             <label class="field" data-field="folders.roots"><span class="label">Folders to list (one per line)</span>
-              <textarea id="f-folder-roots" rows="3" spellcheck="false" placeholder="%SystemDrive%\"></textarea>
-              <span class="hint">Everything below them is listed. Variables like <code>%SystemDrive%</code> or <code>%ProgramFiles%</code> work. Links (junctions) are never followed.</span></label>
+              <textarea id="f-folder-roots" rows="5" spellcheck="false" placeholder="%ProgramFiles%"></textarea>
+              <span class="hint">Everything below them is listed. A final <code>\*</code> (like <code>%SystemDrive%\*</code>) lists only the folders directly in it: a new one is still found and measured, without listing the whole drive. Variables like <code>%SystemDrive%</code> or <code>%ProgramFiles%</code> work. Links (junctions) are never followed.</span></label>
             <label class="field" data-field="folders.exclude"><span class="label">Leave out (one pattern per line)</span>
               <textarea id="f-folder-exclude" rows="6" spellcheck="false" placeholder="%SystemRoot%"></textarea>
               <span class="hint">Not listed at all, with everything below. <code>*</code> and <code>?</code> match within a name, <code>**</code> any number of folders, <code>?:</code> any drive.</span></label>
             <label class="field" data-field="folders.limit"><span class="label">Longest time for one listing</span>
               <input type="text" id="f-folder-limit" spellcheck="false" placeholder="2m">
               <span class="hint">5s to 30m. If the first listing takes longer, folders are not tracked in that session and the installer goes on.</span></label>
+            <label class="field" data-field="folders.warm_up"><span class="label">Warm-up between sessions</span>
+              <input type="text" id="f-folder-warm" spellcheck="false" placeholder="3h">
+              <span class="hint">How often the folders are listed in the background (low I/O priority, also when the service starts), so the first listing of an install reads them from the cache: on a test machine 7m39s cold, 6s warm. 10m to 24h, or 0s for never.</span></label>
           </div>
           <div class="panel">
             <div class="panel-head"><h2>Folder noise rules</h2></div>

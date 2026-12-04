@@ -35,10 +35,19 @@ func Defaults() []Rule {
 	}
 }
 
-// DefaultRoots and DefaultExclude are the initial scan settings: the whole
-// system drive without Windows itself and the drive's system folders.
+// DefaultRoots and DefaultExclude are the initial scan settings: the places
+// installers write to (program folders, ProgramData, the user profiles) in
+// full, and only the top level of the system drive, so a new C:\Tool is
+// still found without listing the rest of the drive. A root ending in "\*"
+// lists only the folders directly in it (see Config).
 var (
-	DefaultRoots   = []string{`%SystemDrive%\`}
+	DefaultRoots = []string{
+		`%SystemDrive%\*`,
+		`%ProgramFiles%`,
+		`%ProgramFiles(x86)%`,
+		`%ProgramData%`,
+		`%SystemDrive%\Users`,
+	}
 	DefaultExclude = []string{
 		`%SystemRoot%`,
 		`?:\$Recycle.Bin`,
@@ -85,13 +94,18 @@ type Setup struct {
 	Config Config
 	Filter *Filter
 	Limit  time.Duration // longest time one listing may take
+	WarmUp time.Duration // how often to list in the background between sessions (0: never)
 }
 
-// SampleWindowsEnv sets SystemDrive and SystemRoot when they are missing
+// SampleWindowsEnv sets SystemDrive, SystemRoot, ProgramData and the
+// ProgramFiles variables when they are missing
 // (demos and tests on other systems), so the default roots expand like on
 // Windows.
 func SampleWindowsEnv() {
-	for k, v := range map[string]string{"SystemDrive": "C:", "SystemRoot": `C:\Windows`} {
+	for k, v := range map[string]string{
+		"SystemDrive": "C:", "SystemRoot": `C:\Windows`, "ProgramData": `C:\ProgramData`,
+		"ProgramFiles": `C:\Program Files`, "ProgramFiles(x86)": `C:\Program Files (x86)`,
+	} {
 		if os.Getenv(k) == "" {
 			_ = os.Setenv(k, v)
 		}

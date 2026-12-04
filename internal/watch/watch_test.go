@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
+	"github.com/r4d1um/regwatch/internal/folders/folderstest"
 	"github.com/r4d1um/regwatch/internal/reglog"
 	"github.com/r4d1um/regwatch/internal/reglog/reglogtest"
 	"github.com/r4d1um/regwatch/internal/report"
@@ -272,5 +274,80 @@ func TestRegistryLogFollowsSettings(t *testing.T) {
 				t.Errorf("InstallDir writers %+v", c.Writers)
 			}
 		}
+	}
+}
+
+// warmEnv runs the loop with the folder listing on C:\ of the sample
+// scenario and a 10-minute warm-up interval. first, when set, is called
+// before the very first folder read (to hold the warm-up).
+func warmEnv(t *testing.T, first func()) (*env, *folderstest.Mem) {
+	sc := folderstest.InstallScenario()
+	var done atomic.Bool // not sync.Once: other reads must not wait for first
+	if first != nil {
+		sc.Before.OnList = func(string) {
+			if done.CompareAndSwap(false, true) {
+				first()
+			}
+		}
+	}
+	e := start(t, false, func(o *Options) {
+		s := settings.Defaults()
+		s.Folders.Roots, s.Folders.WarmUp = []string{`C:\`}, settings.Duration(10*time.Minute)
+		o.Store = settings.NewMemory(s)
+		o.Deps.Folders = sc.Lister
+	})
+	return e, sc.Before
+}
+
+func TestFolderWarmUpRuns(t *testing.T) {
+	e, mem := warmEnv(t, nil)
+	st := e.waitFor("warm-up at start", func(s Status) bool { return s.WarmUps == 1 })
+	if st.WarmUpRunning || st.LastWarmUpDirs == 0 || st.LastWarmUpDirs != mem.Calls() || !st.LastWarmUpAt.Equal(t0) {
+		t.Errorf("status after the warm-up %+v (%d folders read)", st, mem.Calls())
+	}
+	e.clock.Set(t0.Add(9 * time.Minute))
+	time.Sleep(20 * time.Millisecond)
+	if n := e.stats.Get().WarmUps; n != 1 {
+		t.Fatalf("warmed up again after 9 minutes (%d)", n)
+	}
+	e.clock.Set(t0.Add(10 * time.Minute))
+	e.waitFor("second warm-up", func(s Status) bool { return s.WarmUps == 2 })
+}
+
+func TestSessionStopsFolderWarmUp(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	e, _ := warmEnv(t, func() { close(held); <-release })
+	<-held // the warm-up is inside its first folder read
+	if !e.stats.Get().WarmUpRunning {
+		t.Error("warm-up not marked running")
+	}
+	e.install(t0, 4120) // the session's own listing goes on meanwhile
+	close(release)
+	st := e.waitFor("warm-up stopped", func(s Status) bool { return !s.WarmUpRunning })
+	if st.WarmUps != 0 {
+		t.Errorf("a cancelled warm-up counted as done: %+v", st)
+	}
+	// While the session runs and right after it, no new warm-up: the
+	// session's second listing has just read the folders.
+	e.clock.Set(t0.Add(46 * time.Second))
+	e.waitFor("report", func(s Status) bool { return s.Reports == 1 })
+	time.Sleep(20 * time.Millisecond)
+	if st := e.stats.Get(); st.WarmUps != 0 || st.WarmUpRunning {
+		t.Fatalf("warm-up right after the session: %+v", st)
+	}
+	e.clock.Set(t0.Add(46*time.Second + 10*time.Minute))
+	e.waitFor("warm-up 10 minutes after the session", func(s Status) bool { return s.WarmUps == 1 })
+}
+
+func TestFolderWarmUpOff(t *testing.T) {
+	e := start(t, false, func(o *Options) {
+		s := settings.Defaults()
+		s.Folders.Roots, s.Folders.WarmUp = []string{`C:\`}, 0
+		o.Store = settings.NewMemory(s)
+	})
+	e.waitFor("first apply", func(s Status) bool { return s.SettingsApplied == 1 })
+	time.Sleep(20 * time.Millisecond)
+	if st := e.stats.Get(); st.WarmUps != 0 || st.WarmUpRunning {
+		t.Errorf("warm-up ran although it is off: %+v", st)
 	}
 }

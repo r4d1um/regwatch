@@ -176,18 +176,32 @@ everything is tested on Linux with sample data.
   reported topmost only, measured (files, subfolders, bytes) during the
   second listing. Files added to folders that already existed are not
   tracked.
-- **Whole system drive by default**, without `%SystemRoot%`,
-  `$Recycle.Bin`, `System Volume Information`, `$WinREAgent` and
-  `Recovery`, and never RegWatch's own work and report folders. The first
-  listing runs next to `reg save` while the installer is suspended; a
-  limit (default 2 min, 5 s to 30 min) stops it, and then folders are not
-  tracked in that session instead of keeping the installer paused. The
-  second listing past the limit gives a partial result without deletions.
-  Measured on a GitHub Windows runner (`TestLiveSystemDrive`): 168,371
-  folders, 14 unreadable (Defender ATP, CapabilityAccessManager,
-  SystemData); the first listing took 7 min 39 s with a cold disk cache, the
-  second 6.4 s; no folder changed in between on the idle runner. So the
-  limit matters most right after a boot; open: keep the cache warm.
+- **Where installers write, not the whole drive.** Defaults:
+  `%ProgramFiles%`, `%ProgramFiles(x86)%`, `%ProgramData%` and
+  `%SystemDrive%\Users` in full, plus the shallow root `%SystemDrive%\*`
+  (only the top-level folders are recorded; a new one is measured in full,
+  a deleted one listed, changes inside existing ones are not seen; a child
+  that is a root of its own is left to that root). Always left out:
+  `%SystemRoot%`, `$Recycle.Bin`, `System Volume Information`,
+  `$WinREAgent`, `Recovery` and RegWatch's own work and report folders.
+  The first listing runs next to `reg save` while the installer is
+  suspended; a limit (default 2 min, 5 s to 30 min) stops it, and then
+  folders are not tracked in that session instead of keeping the installer
+  paused. The second listing past the limit gives a partial result without
+  deletions. Measured on a GitHub Windows runner (`TestLiveSystemDrive`,
+  whole C:): 168,371 folders, 14 unreadable (Defender ATP,
+  CapabilityAccessManager, SystemData); the first listing took 7 min 39 s
+  with a cold disk cache, the second 6.4 s.
+- **Warm-up instead of a longer pause.** Since the cold cache is the
+  problem, the watch loop lists the same folders in the background (no
+  hashes, no file) when it starts and whenever the last listing or session
+  is older than `folders.warm_up` (default 3 h, 10 min to 24 h, 0 off). The
+  walk runs on a locked OS thread in `THREAD_MODE_BACKGROUND_BEGIN`, so its
+  I/O has very low priority. A beginning session cancels it (`Deps.OnBegin`,
+  before the installer is suspended) so it never competes with the real
+  first listing. Not chosen for now: listing without pausing the installer
+  and catching folders created meanwhile from ETW Kernel-File events; that
+  can come with the Kernel-File log that names the creating process.
 - **Links and unreadable folders.** Reparse points (junctions such as
   `Application Data`, symbolic links, mount points) are never followed and
   never counted as files. A folder that cannot be read in either listing

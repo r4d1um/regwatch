@@ -59,7 +59,8 @@ func main() {
 		LastError:   `HKU\S-1-5-21-1111111111-2222222222-3333333333-1001_Classes: hive not loaded (user logged off)`,
 		LastErrorAt: now.Add(-5 * time.Hour), LastReport: filepath.Join(reportDir, "latest"), LastReportAt: now.Add(-39 * time.Minute),
 		ActiveSession: now.Add(-50*time.Second).Format("20060102-150405") + "-4", ActiveRule: "msi-install",
-		ActiveSince: now.Add(-50 * time.Second), ActiveProcesses: 3}
+		ActiveSince: now.Add(-50 * time.Second), ActiveProcesses: 3,
+		WarmUps: 9, LastWarmUpAt: now.Add(-74 * time.Minute), LastWarmUpSeconds: 41.3, LastWarmUpDirs: 61874}
 	st.Set(status)
 	go func() { // keep the loop "alive" for /healthz
 		for range time.Tick(time.Second) {

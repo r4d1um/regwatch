@@ -12,11 +12,13 @@ import (
 	"github.com/r4d1um/regwatch/internal/folders"
 )
 
-// TestLiveSystemDrive lists the whole system drive twice with the default
-// settings and logs how long it takes, how many folders there are, what
-// could not be read and what changed in between (background noise of an
-// idle machine). It only fails on errors, not on time. It runs in CI or
-// with REGWATCH_LIVE_SCAN=1.
+// TestLiveSystemDrive lists the default roots twice and logs how long it
+// takes (the first time with a cold cache when it runs first in the job),
+// how many folders there are, what could not be read and what changed in
+// between (background noise of an idle machine). Then it warms up the whole
+// system drive with background I/O priority and lists it once more, to show
+// what the warm-up buys. It only fails on errors, not on time. It runs in CI
+// or with REGWATCH_LIVE_SCAN=1.
 func TestLiveSystemDrive(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" && os.Getenv("REGWATCH_LIVE_SCAN") != "1" {
 		t.Skip("set REGWATCH_LIVE_SCAN=1 to list the whole system drive")
@@ -29,7 +31,7 @@ func TestLiveSystemDrive(t *testing.T) {
 		cfg.Exclude = append(cfg.Exclude, folders.Expand(e, os.Getenv))
 	}
 	t.Logf("roots %q, exclude %q", cfg.Roots, cfg.Exclude)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
 	b, err := folders.Before(ctx, folders.OS{}, cfg, filepath.Join(t.TempDir(), "before.gz"))
@@ -62,6 +64,18 @@ func TestLiveSystemDrive(t *testing.T) {
 		}
 	}
 	if res.Incomplete {
-		t.Error("the second listing did not finish within 10 minutes")
+		t.Error("the second listing did not finish in time")
 	}
+
+	drive := folders.Config{Roots: []string{folders.CleanRoot(os.Getenv("SystemDrive"))}, Exclude: cfg.Exclude}
+	st, err := folders.Warm(ctx, folders.OS{}, drive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("warm-up of %s (background I/O): %d folders in %s, %d unreadable", drive.Roots[0], st.Dirs, st.Took.Round(time.Millisecond), st.Denied)
+	whole, err := folders.Before(ctx, folders.OS{}, drive, filepath.Join(t.TempDir(), "whole.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("whole drive after the warm-up: %d folders in %s", whole.Stats.Dirs, whole.Stats.Took.Round(time.Millisecond))
 }

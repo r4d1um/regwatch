@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -53,7 +54,12 @@ type Lister interface {
 
 // Config says what to scan.
 type Config struct {
-	Roots   []string // folders to scan, environment variables already expanded
+	// Roots are the folders to scan, environment variables already
+	// expanded. A root ending in "\*" (e.g. "C:\*") is shallow: only the
+	// folders directly in it are recorded, not what is below them, so a
+	// new top-level folder is found (and measured in full) without
+	// listing the whole drive.
+	Roots   []string
 	Exclude []string // glob patterns (see package glob) of folders to leave out with everything below
 }
 
@@ -181,21 +187,50 @@ func excluded(ex []glob.Pattern, p string) bool {
 	return false
 }
 
-func roots(cfg Config) []string {
-	out := make([]string, 0, len(cfg.Roots))
+// root is one parsed entry of Config.Roots.
+type root struct {
+	path    string
+	shallow bool
+}
+
+func parseRoot(r string) root {
+	r = CleanRoot(r)
+	if t, ok := strings.CutSuffix(r, `\*`); ok {
+		return root{CleanRoot(t + `\`), true}
+	}
+	return root{r, false}
+}
+
+// roots parses cfg.Roots and drops the ones already covered: a root below a
+// full root, and a shallow root given twice. A full root inside a shallow
+// one stays (the shallow one does not descend).
+func roots(cfg Config) []root {
+	var all []root
 	for _, r := range cfg.Roots {
-		if strings.TrimSpace(r) == "" {
-			continue
+		if strings.TrimSpace(r) != "" {
+			all = append(all, parseRoot(r))
 		}
-		r = CleanRoot(r)
-		dup := false
-		for _, o := range out {
-			if Under(r, o) {
-				dup = true // nested in another root: already covered
+	}
+	covered := func(i int) bool {
+		r := all[i]
+		for j, o := range all {
+			if j == i {
+				continue
+			}
+			same := strings.EqualFold(r.path, o.path)
+			switch {
+			case same && r.shallow == o.shallow && j < i:
+				return true // exact duplicate: keep the first
+			case !o.shallow && Under(r.path, o.path) && !(same && !r.shallow):
+				return true // below (or the same as) a full root
 			}
 		}
-		if !dup {
-			out = append(out, r)
+		return false
+	}
+	var out []root
+	for i := range all {
+		if !covered(i) {
+			out = append(out, all[i])
 		}
 	}
 	return out
@@ -205,13 +240,27 @@ func roots(cfg Config) []string {
 // follows it directly), children sorted case-insensitively. visit gets the
 // folder's entries (nil when it could not be read, with readErr set) and
 // returns which child folders to descend into; it is not called for missing
-// roots.
+// roots. The children of a shallow root are visited with leaf set, without
+// being listed (entries and readErr are nil) and without descending; a
+// child that is itself a root is left to that root.
 func walk(ctx context.Context, l Lister, cfg Config, ex []glob.Pattern,
-	visit func(p string, entries []Entry, readErr error) (descend []string, err error)) error {
+	visit func(p string, entries []Entry, readErr error, leaf bool) (descend []string, err error)) error {
 	rs := roots(cfg)
-	stack := make([]string, 0, 64)
+	isRoot := func(p string) bool {
+		for _, r := range rs {
+			if !r.shallow && strings.EqualFold(r.path, p) {
+				return true
+			}
+		}
+		return false
+	}
+	type item struct {
+		p             string
+		shallow, leaf bool
+	}
+	stack := make([]item, 0, 64)
 	for i := len(rs) - 1; i >= 0; i-- {
-		stack = append(stack, rs[i])
+		stack = append(stack, item{p: rs[i].path, shallow: rs[i].shallow})
 	}
 	for len(stack) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -220,24 +269,33 @@ func walk(ctx context.Context, l Lister, cfg Config, ex []glob.Pattern,
 			}
 			return err
 		}
-		p := stack[len(stack)-1]
+		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if excluded(ex, p) {
+		if excluded(ex, it.p) {
 			continue
 		}
-		entries, err := l.List(p)
+		if it.leaf {
+			if _, err := visit(it.p, nil, nil, true); err != nil {
+				return err
+			}
+			continue
+		}
+		entries, err := l.List(it.p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // a missing root, or a folder deleted while we walk
 		}
 		if err != nil {
 			entries = nil
 		}
-		kids, verr := visit(p, entries, err)
+		kids, verr := visit(it.p, entries, err, false)
 		if verr != nil {
 			return verr
 		}
 		for i := len(kids) - 1; i >= 0; i-- {
-			stack = append(stack, kids[i])
+			if it.shallow && isRoot(kids[i]) {
+				continue
+			}
+			stack = append(stack, item{p: kids[i], leaf: it.shallow})
 		}
 	}
 	return nil
@@ -275,7 +333,7 @@ func Before(ctx context.Context, l Lister, cfg Config, file string) (*Listing, e
 	bw := bufio.NewWriterSize(f, 1<<16)
 	zw, _ := gzip.NewWriterLevel(bw, gzip.BestSpeed)
 	var dirs, denied []uint64
-	err = walk(ctx, l, cfg, ls.ex, func(p string, entries []Entry, readErr error) ([]string, error) {
+	err = walk(ctx, l, cfg, ls.ex, func(p string, entries []Entry, readErr error, leaf bool) ([]string, error) {
 		h := hash(p)
 		dirs = append(dirs, h)
 		ls.Stats.Dirs++
@@ -332,8 +390,20 @@ func (b *Listing) Compare(ctx context.Context, l Lister) (Result, error) {
 	res := Result{Before: b.Stats}
 	var seen []uint64
 	var deniedAfter []string
-	err := walk(ctx, l, b.cfg, b.ex, func(p string, entries []Entry, readErr error) ([]string, error) {
+	err := walk(ctx, l, b.cfg, b.ex, func(p string, entries []Entry, readErr error, leaf bool) ([]string, error) {
 		h := hash(p)
+		if leaf {
+			if b.dirs.has(h) {
+				res.After.Dirs++
+				seen = append(seen, h)
+				return nil, nil // known top-level folder: not compared inside
+			}
+			var err error
+			if entries, err = l.List(p); errors.Is(err, fs.ErrNotExist) {
+				return nil, nil // gone again
+			}
+			readErr = err
+		}
 		res.After.Dirs++
 		seen = append(seen, h)
 		switch {
@@ -450,3 +520,28 @@ func deleted(file string, after set, deniedAfter []string) ([]Folder, error) {
 
 // Remove deletes the list file of the first listing.
 func (b *Listing) Remove() error { return os.Remove(b.file) }
+
+// Warm lists the folders like the first listing does but keeps nothing. It
+// runs in the background between sessions so the file system's metadata is
+// in the cache when an install starts: on a GitHub runner a cold listing of
+// the whole system drive took 7m39s, a warm one 6.4s. On Windows the
+// listing runs with background I/O priority, so it does not slow down what
+// the user is doing. It returns ctx's error when cancelled.
+func Warm(ctx context.Context, l Lister, cfg Config) (Stats, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer backgroundIO()()
+	start := time.Now()
+	var st Stats
+	ex := compile(cfg)
+	err := walk(ctx, l, cfg, ex, func(p string, entries []Entry, readErr error, leaf bool) ([]string, error) {
+		st.Dirs++
+		if readErr != nil {
+			st.deny(p)
+			return nil, nil
+		}
+		return subdirs(p, entries, ex), nil
+	})
+	st.Took = time.Since(start)
+	return st, err
+}

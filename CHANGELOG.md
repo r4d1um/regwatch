@@ -6,6 +6,17 @@ to main then creates the tag and the GitHub release.
 
 ## Unreleased
 
+- Folders: the default roots are now `%ProgramFiles%`,
+  `%ProgramFiles(x86)%`, `%ProgramData%`, `%SystemDrive%\Users` and the
+  new shallow root `%SystemDrive%\*` (a root ending in `\*` records only
+  the folders directly in it) instead of the whole system drive. Saved
+  settings keep their roots.
+- Folders: background warm-up between sessions (`folders.warm_up`, default
+  every 3 h, also at start, background I/O priority, stopped when an install
+  begins), so the first listing of a session reads from the cache instead of
+  the disk (on a CI runner 7m39s cold vs. 6.4s warm). Shown on the overview
+  page and as `regwatch_folder_warm_up_*` metrics.
+
 - HTML report: change rows stack on phones (below 600 px) instead of
   squeezing the value columns; empty string values show as "(empty)".
 - HTML report: the registry event log, "Writes without a listed change",

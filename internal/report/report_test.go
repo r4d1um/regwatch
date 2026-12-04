@@ -171,8 +171,10 @@ func TestHTMLWriters(t *testing.T) {
 	for _, want := range []string{
 		`by <b title="C:\Users\ops\Downloads\WidgetSetup.exe">WidgetSetup.exe (4120)</b>`,
 		`<i title="matched by the end of the key path only">~</i><b title="C:\Users\ops\Downloads\WidgetSetup.exe">WidgetSetup.exe (4120) ×2</b>, <b title="C:\Windows\System32\msiexec.exe">msiexec.exe (5040)</b>`,
-		"Registry event log", "<td>2233</td>", "3 events, 0 buffers", "Writes without a listed change (2)",
-		`<code>HKU\S-1\Software\Contoso</code>`, `<code>~ (unknown)</code>`,
+		"Registry event log", `data-l="Events">2233</td>`, "3 events, 0 buffers", "Writes without a listed change (2)",
+		`<td data-l="Key"><code>HKU\S-1\Software\Contoso</code></td><td data-l="Value"><code>Cache</code></td>`,
+		// no value: the empty cell is hidden on phones
+		`<td data-l="Key"><code>~ (unknown)</code></td><td class="none" data-l="Value">`,
 	} {
 		if !strings.Contains(html.String(), want) {
 			t.Errorf("HTML misses %q", want)
@@ -204,7 +206,32 @@ func TestHTMLChangeCells(t *testing.T) {
 			t.Errorf("HTML misses %q", want)
 		}
 	}
-	if strings.Count(html, "@media (max-width:600px)") < 2 {
-		t.Error("phone layout CSS missing")
+	for _, rule := range []string{"table.chg tr.hd{display:none}", "table.stack tr.hd{display:none}"} {
+		if !strings.Contains(html, rule) {
+			t.Errorf("phone layout CSS misses %q", rule)
+		}
+	}
+}
+
+func TestHTMLProcessCells(t *testing.T) {
+	r := &Report{Schema: Schema, Session: Session{ID: "s1", Processes: []Process{
+		{PID: 4120, ParentPID: 3312, Image: `C:\Users\ops\Downloads\WidgetSetup.exe`, CommandLine: `"WidgetSetup.exe" /S`, Joined: "rule setup-exe"},
+		{PID: 4188, ParentPID: 4120, Image: `C:\Windows\System32\reg.exe`, Joined: "child of 4120"},
+	}}}
+	var buf bytes.Buffer
+	if err := r.WriteHTML(&buf); err != nil {
+		t.Fatal(err)
+	}
+	html := buf.String()
+	for _, want := range []string{
+		`<table class="proc stack"><tr class="hd"><th>PID</th>`,
+		`<td data-l="Command line"><code>&#34;WidgetSetup.exe&#34; /S</code></td>`,
+		// short-lived processes may have no command line: hidden on phones
+		`<td class="none" data-l="Command line"><code></code></td>`,
+		`<td class="s" data-l="Joined">child of 4120</td>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML misses %q", want)
+		}
 	}
 }

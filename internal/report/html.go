@@ -105,7 +105,7 @@ td.v{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:bre
 .key_added,.value_added{color:var(--add);background:var(--addbg)}.key_deleted,.value_deleted{color:var(--del);background:var(--delbg)}
 .value_changed{color:var(--chg);background:var(--chgbg)}
 .nested{margin-left:18px}details{margin-top:24px}summary{cursor:pointer;font-weight:600}
-.proc td{font-size:13px}.proc code{word-break:break-all}@media (max-width:600px){.proc td:nth-child(4),.proc th:nth-child(4){display:none}}code{font-family:ui-monospace,Consolas,monospace}
+.proc td{font-size:13px}.stack code{word-break:break-all}code{font-family:ui-monospace,Consolas,monospace}
 .warn{border-left:4px solid var(--chg);padding:8px 12px;background:var(--panel);margin:8px 0}
 .by{display:block;margin-top:2px;font-family:system-ui,sans-serif;font-size:12px;color:var(--muted);word-break:normal;overflow-wrap:anywhere}
 .key .by{display:inline-block;margin-left:8px}
@@ -118,7 +118,12 @@ table.chg td.k{grid-column:1;grid-row:1}table.chg td.t{grid-column:2;grid-row:1;
 table.chg td.n,table.chg td.o,table.chg td.w{grid-column:1/-1}table.chg td.n{font-weight:600}table.chg td.n .by,table.chg td.n .muted{font-weight:400}
 table.chg td.none{display:none}
 table.chg td[data-l]::before{content:attr(data-l);display:block;font-family:system-ui,sans-serif;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
-table.chg td.o+td.w{margin-top:4px}}
+table.chg td.o+td.w{margin-top:4px}
+table.stack,table.stack tbody{display:block}table.stack tr.hd{display:none}
+table.stack tr{display:block;padding:8px 12px;border-top:1px solid var(--line)}table.stack tr.hd+tr{border-top:0}
+table.stack td{display:block;border:0;padding:2px 0;min-width:0}table.stack td.s{display:inline-block;margin-right:18px}
+table.stack td.none{display:none}table.stats tr{display:grid;grid-template-columns:1fr 1fr;column-gap:12px}table.stats td.s{margin:0}
+table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:system-ui,sans-serif;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}}
 </style>
 </head>
 <body><main>
@@ -134,24 +139,24 @@ table.chg td.o+td.w{margin-top:4px}}
 <div class="card"><span>Filtered as noise</span><b>{{.Filtered}}</b></div>
 </div>
 {{with .RegistryLog}}<h2>Registry event log</h2>
-<div class="panel"><table><tr><th>Events</th><th>Of session processes</th><th>Writes</th><th>Matched to a change</th><th>Unknown key</th><th>Lost</th></tr>
-<tr><td>{{.Events}}</td><td>{{.WatchedEvents}}</td><td>{{.Writes}}{{if .Dropped}} (+{{.Dropped}} not kept){{end}}</td><td>{{.Attributed}}</td><td>{{.Unresolved}}</td><td>{{.EventsLost}} events, {{.BuffersLost}} buffers</td></tr></table></div>
+<div class="panel"><table class="stack stats"><tr class="hd"><th>Events</th><th>Of session processes</th><th>Writes</th><th>Matched to a change</th><th>Unknown key</th><th>Lost</th></tr>
+<tr><td class="s" data-l="Events">{{.Events}}</td><td class="s" data-l="Of session processes">{{.WatchedEvents}}</td><td class="s" data-l="Writes">{{.Writes}}{{if .Dropped}} (+{{.Dropped}} not kept){{end}}</td><td class="s" data-l="Matched to a change">{{.Attributed}}</td><td class="s" data-l="Unknown key">{{.Unresolved}}</td><td class="s" data-l="Lost">{{.EventsLost}} events, {{.BuffersLost}} buffers</td></tr></table></div>
 <p class="muted">Which process wrote a change comes from ETW registry events; the snapshots stay the source of truth. <i>~</i> marks a match by the end of the key path only (the handle was opened before the log started).</p>
 {{with .Unmatched}}<details><summary>Writes without a listed change ({{len .}})</summary>
-<div class="panel"><table class="proc"><tr><th>Time</th><th>PID</th><th>Operation</th><th>Key</th><th>Value</th></tr>
-{{range .}}<tr><td>{{ts .Time}}</td><td>{{.PID}}</td><td>{{.Op}}</td><td><code>{{if .Partial}}~ {{end}}{{if .Key}}{{.Key}}{{else}}(unknown){{end}}</code></td><td><code>{{if .Value}}{{vname .Value}}{{end}}</code></td></tr>{{end}}
+<div class="panel"><table class="proc stack"><tr class="hd"><th>Time</th><th>PID</th><th>Operation</th><th>Key</th><th>Value</th></tr>
+{{range .}}<tr><td class="s" data-l="Time">{{ts .Time}}</td><td class="s" data-l="PID">{{.PID}}</td><td class="s" data-l="Operation">{{.Op}}</td><td data-l="Key"><code>{{if .Partial}}~ {{end}}{{if .Key}}{{.Key}}{{else}}(unknown){{end}}</code></td><td{{if not .Value}} class="none"{{end}} data-l="Value"><code>{{if .Value}}{{vname .Value}}{{end}}</code></td></tr>{{end}}
 </table></div></details>{{end}}{{end}}
 {{with .Session.Processes}}<h2>Processes</h2>
-<div class="panel"><table class="proc"><tr><th>PID</th><th>Parent</th><th>Image</th><th>Command line</th><th>Started</th><th>Joined</th></tr>
-{{range .}}<tr><td>{{.PID}}</td><td>{{.ParentPID}}</td><td><code>{{.Image}}</code></td><td><code>{{.CommandLine}}</code></td><td>{{ts .Started}}</td><td>{{.Joined}}</td></tr>{{end}}
+<div class="panel"><table class="proc stack"><tr class="hd"><th>PID</th><th>Parent</th><th>Image</th><th>Command line</th><th>Started</th><th>Joined</th></tr>
+{{range .}}<tr><td class="s" data-l="PID">{{.PID}}</td><td class="s" data-l="Parent">{{.ParentPID}}</td><td data-l="Image"><code>{{.Image}}</code></td><td{{if not .CommandLine}} class="none"{{end}} data-l="Command line"><code>{{.CommandLine}}</code></td><td class="s" data-l="Started">{{ts .Started}}</td><td class="s" data-l="Joined">{{.Joined}}</td></tr>{{end}}
 </table></div>{{end}}
 <h2>Changes</h2>
 {{template "groups" .Changes}}
 {{if not .Changes}}<p class="muted">No changes outside the noise filter.</p>{{end}}
 {{with .Noise}}<details><summary>Filtered as noise ({{len .}})</summary>{{template "groups" .}}</details>{{end}}
 <h2>Compared hives</h2>
-<div class="panel"><table><tr><th>Mount</th><th>Before</th><th>After</th></tr>
-{{range .Hives}}<tr><td><code>{{.Mount}}</code></td><td><code>{{.Before}}</code></td><td><code>{{.After}}</code></td></tr>{{end}}
+<div class="panel"><table class="stack"><tr class="hd"><th>Mount</th><th>Before</th><th>After</th></tr>
+{{range .Hives}}<tr><td data-l="Mount"><code>{{.Mount}}</code></td><td data-l="Before"><code>{{.Before}}</code></td><td data-l="After"><code>{{.After}}</code></td></tr>{{end}}
 </table></div>
 </main></body></html>
 {{define "groups"}}{{range groups .}}<div class="panel{{if .Nested}} nested{{end}}">

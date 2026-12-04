@@ -12,6 +12,7 @@ import (
 
 	"github.com/r4d1um/regwatch/internal/hive"
 	"github.com/r4d1um/regwatch/internal/hivediff"
+	"github.com/r4d1um/regwatch/internal/pidwin"
 )
 
 // Schema is the JSON report version. Fields are only ever added; a rename or
@@ -49,6 +50,8 @@ type Folders struct {
 	Incomplete bool           `json:"incomplete,omitempty"`
 	Changes    []FolderChange `json:"changes"`
 	Noise      []FolderChange `json:"noise"`
+	// Log is set when the optional folder event log ran.
+	Log *FolderLog `json:"log,omitempty"`
 }
 
 // FolderListing describes one listing.
@@ -73,6 +76,37 @@ type FolderChange struct {
 	Dirs  int    `json:"dirs"`  // folders inside, all levels
 	Bytes int64  `json:"bytes"` // new folders only
 	Noise string `json:"noise_rule,omitempty"`
+	// Creators are the session processes that created the folder, from the
+	// folder log (new folders only). Partial: the process only created
+	// folders inside it; the folder itself was there when the log started
+	// or was created by a process outside the session.
+	Creators []Writer `json:"creators,omitempty"`
+}
+
+// FolderLog summarizes the file events (ETW Microsoft-Windows-Kernel-File)
+// used to say which process created each new folder. It is a hint: the
+// listings stay the source of truth.
+type FolderLog struct {
+	Events      uint64 `json:"events"`       // file events seen, all processes
+	DirCreates  uint64 `json:"dir_creates"`  // folder create requests, all processes
+	Created     uint64 `json:"created"`      // new folders, all processes
+	Watched     int    `json:"watched"`      // new folders of session processes
+	Attributed  int    `json:"attributed"`   // ... that are a listed new folder
+	Inside      int    `json:"inside"`       // ... inside a listed new folder
+	Dropped     int    `json:"dropped"`      // beyond the log limit
+	EventsLost  uint32 `json:"events_lost"`  // events the trace session lost
+	BuffersLost uint32 `json:"buffers_lost"` // real-time buffers lost
+	// Unmatched are new folders of session processes that are not a listed
+	// new folder or inside one: created and removed again, outside the
+	// listed roots, excluded. Capped.
+	Unmatched []FolderCreate `json:"unmatched,omitempty"`
+}
+
+// FolderCreate is one folder a session process created.
+type FolderCreate struct {
+	Time time.Time `json:"time"`
+	PID  uint32    `json:"pid"`
+	Path string    `json:"path"`
 }
 
 // CleanupFolders returns the new folders a cleanup would remove: kept
@@ -136,6 +170,22 @@ type Session struct {
 	Started   time.Time `json:"started"`
 	Ended     time.Time `json:"ended"`
 	Processes []Process `json:"processes,omitempty"`
+}
+
+// ImageAt returns the image of the session process with pid that ran at t
+// (or, failing that, of any process with pid; "" when none).
+func (s Session) ImageAt(pid uint32, t time.Time) string {
+	image := ""
+	for _, p := range s.Processes {
+		if p.PID != pid {
+			continue
+		}
+		if !p.Started.After(t.Add(pidwin.Slack)) && (p.Exited.IsZero() || !p.Exited.Before(t.Add(-pidwin.Slack))) {
+			return p.Image
+		}
+		image = p.Image
+	}
+	return image
 }
 
 // Process is one process of the monitored tree.

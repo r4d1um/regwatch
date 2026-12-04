@@ -47,7 +47,7 @@ func TestEndToEnd(t *testing.T) {
 	// without, so both paths are covered. Folders are listed only below
 	// the test folder (the live test in internal/folders lists the drive).
 	w := exec.CommandContext(ctx, regwatch, "run", "-data", data, "-grace", "3s", "-once", "-listen", "", "-registry-log",
-		"-folders-root", froot)
+		"-folders-root", froot, "-folder-log")
 	stdout, err := w.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +112,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	r := checkInstallReport(t, reports[0], dir)
 	checkWriters(t, r)
+	checkCreators(t, r, froot)
 	checkFolders(t, r, reports[0], froot)
 }
 
@@ -182,6 +183,40 @@ func checkFolders(t *testing.T, r report.Report, reportJSON, root string) {
 	}
 	if !exists(`Existing\keep.txt`) {
 		t.Error("cleanup.ps1 touched a folder that existed before")
+	}
+}
+
+// checkCreators checks that the folder log named the creator of each new
+// test folder: fakesetup for Contoso Widget, the child cmd.exe for
+// FromChild. It runs before checkFolders, whose cleanup removes them.
+func checkCreators(t *testing.T, r report.Report, root string) {
+	t.Helper()
+	if r.Folders == nil || r.Folders.Log == nil {
+		t.Fatal("no folder log in the report although it was turned on")
+	}
+	l := r.Folders.Log
+	t.Logf("folder log: %d events, %d folder creates, %d new folders, %d of session processes, %d listed, %d inside, lost %d/%d",
+		l.Events, l.DirCreates, l.Created, l.Watched, l.Attributed, l.Inside, l.EventsLost, l.BuffersLost)
+	for _, u := range l.Unmatched {
+		t.Logf("unmatched folder: %+v", u)
+	}
+	want := map[string]string{"contoso widget": "contoso-widget-setup.exe", "fromchild": "cmd.exe"}
+	for _, c := range r.Folders.Changes {
+		if c.Kind != report.FolderAdded {
+			continue
+		}
+		var names []string
+		for _, w := range c.Creators {
+			names = append(names, fmt.Sprintf("%s(%d)%s", strings.ToLower(filepath.Base(w.Image)), w.PID, map[bool]string{true: "~"}[w.Partial]))
+		}
+		t.Logf("%s %s by %v", c.Kind, c.Path, names)
+		w, ok := want[strings.ToLower(filepath.Base(c.Path))]
+		if !ok || !strings.EqualFold(filepath.Dir(c.Path), root) {
+			continue
+		}
+		if len(names) != 1 || !strings.HasPrefix(names[0], w+"(") || strings.HasSuffix(names[0], "~") {
+			t.Errorf("%s: creators %v, want %s", c.Path, names, w)
+		}
 	}
 }
 

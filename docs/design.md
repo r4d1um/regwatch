@@ -16,8 +16,10 @@ Short records of the bigger decisions: what and why.
 | `internal/session` | wires tracker, suspend, snapshots, diff, report | any (side effects injected) |
 | `internal/snapshot` | `reg save` of the target hives | Windows (logic testable anywhere) |
 | `internal/proc` | suspend/resume a process | Windows |
-| `internal/etw` | process start/stop and registry events | Windows (decoding any) |
-| `internal/reglog` | registry write log: key paths, PID windows, attribution | any |
+| `internal/etw` | process start/stop, registry and folder-create events | Windows (decoding any) |
+| `internal/reglog` | registry write log: key paths, attribution | any |
+| `internal/filelog` | folder creation log and attribution (`filelogtest`: scripted source, sample install) | any |
+| `internal/pidwin` | PID windows and replay ring shared by both logs | any |
 | `internal/folders` | folder listings before/after, compare, folder noise rules | any (lister injected) |
 | `internal/folders/folderstest` | in-memory file system, sample install scenario | any |
 | `internal/settings` | UI-editable settings, validation, `settings.json` | any |
@@ -207,6 +209,23 @@ everything is tested on Linux with sample data.
   Not chosen for now: listing without pausing the installer
   and catching folders created meanwhile from ETW Kernel-File events; that
   can come with the Kernel-File log that names the creating process.
+- **Folder event log: attribution, not detection.** Like the registry log,
+  `Microsoft-Windows-Kernel-File` only says who created a new folder; the
+  listings decide what changed. It runs in its own real-time session while
+  a session runs, with only the Create and OperationEnd keywords
+  (`0x80 | 0x40`). A folder was created when a Create request with
+  `FILE_DIRECTORY_FILE` and disposition create or open-if (top byte of
+  `CreateOptions`) ends with `FILE_CREATED`; request and result are paired
+  by IRP address in either order (they can sit in different CPU buffers),
+  two generations of 8,192 entries each. The provider reports every file
+  open on the system, so the payload is read from its fixed 64-bit layout
+  instead of through TDH; `TestFileRawMatchesTDH` compares both on the CI
+  runner. Kernel paths are mapped to drive letters and 8.3 short names
+  (`RUNNER~1`) expanded, so paths compare with the listing. A new folder
+  names the processes that created exactly it; when none did, those that
+  created folders inside it are listed as partial creators. PID windows and
+  the replay ring are shared with the registry log (`internal/pidwin`).
+  Not covered: folders moved into place by a rename, and deleted folders.
 - **Links and unreadable folders.** Reparse points (junctions such as
   `Application Data`, symbolic links, mount points) are never followed and
   never counted as files. A folder that cannot be read in either listing
@@ -224,6 +243,7 @@ everything is tested on Linux with sample data.
 
 ## Next steps
 
-1. Folder attribution: an ETW Kernel-File log, like the registry log, to
-   say which process created each new folder.
-2. Code signing for the release binaries.
+1. Code signing for the release binaries.
+2. Maybe: list folders without pausing the installer and catch folders
+   created meanwhile from the folder event log; attribute renamed-in and
+   deleted folders too.

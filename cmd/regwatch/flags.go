@@ -38,6 +38,7 @@ func parseRunFlags(args []string) (serveConfig, error) {
 	maxDur := fs.Duration("max-duration", 0, "override the maximum session length")
 	keep := fs.Bool("keep-hives", false, "keep the raw snapshot files")
 	regLog := fs.Bool("registry-log", false, "log registry events to say which process wrote each change")
+	folderLog := fs.Bool("folder-log", false, "log file events to say which process created each new folder (needs -folders)")
 	foldersOn := fs.Bool("folders", true, "list folders before and after each session to find new and deleted folders")
 	folderRoots := fs.String("folders-root", "", `override the folders to list, separated by ";" (e.g. "C:\Program Files;D:\Apps"); turns -folders on`)
 	folderLimit := fs.Duration("folders-limit", 0, "override the longest time one folder listing may take")
@@ -50,7 +51,7 @@ func parseRunFlags(args []string) (serveConfig, error) {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if set["grace"] || set["max-duration"] || set["keep-hives"] || set["registry-log"] ||
-		set["folders"] || set["folders-root"] || set["folders-limit"] {
+		set["folders"] || set["folders-root"] || set["folders-limit"] || set["folder-log"] {
 		c.Override = func(s *settings.Settings) {
 			if set["grace"] {
 				s.Grace = settings.Duration(*grace)
@@ -77,6 +78,9 @@ func parseRunFlags(args []string) (serveConfig, error) {
 			}
 			if set["folders-limit"] {
 				s.Folders.Limit = settings.Duration(*folderLimit)
+			}
+			if set["folder-log"] {
+				s.Folders.Log = *folderLog
 			}
 		}
 	}

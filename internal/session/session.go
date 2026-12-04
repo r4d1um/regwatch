@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/detect"
+	"github.com/r4d1um/regwatch/internal/filelog"
 	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/hive"
 	"github.com/r4d1um/regwatch/internal/hivediff"
@@ -48,9 +49,22 @@ type Deps struct {
 	// the platform has none.
 	FolderSetup *folders.Setup
 	Folders     func(after bool) folders.Lister
+	// FolderLog turns on the optional folder event log (only with the
+	// folder listing), which says which process created each new folder.
+	// StartFolderLog starts one for a session; nil means the platform has
+	// none.
+	FolderLog      bool
+	StartFolderLog func() (FolderLog, error)
 	// OnBegin is called when a session begins, before the installer is
 	// suspended (the watch loop stops its background folder warm-up there).
 	OnBegin func()
+}
+
+// FolderLog is a running folder event log (*filelog.Log on Windows).
+type FolderLog interface {
+	Watch(pid uint32, from time.Time)
+	Unwatch(pid uint32, to time.Time)
+	Finish() (filelog.Result, error)
 }
 
 // RegistryLog is a running registry event log (*reglog.Log on Windows).
@@ -70,6 +84,7 @@ type Runner struct {
 	beginOK bool
 	notes   []string
 	rl      RegistryLog
+	flog    FolderLog
 	fl      *folders.Listing
 }
 
@@ -89,6 +104,9 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 			r.deps.Log("session %s: pid %d (%s) joined: %s", r.tracker.Active().ID, p.PID, p.Image, d.Reason)
 			if r.rl != nil {
 				r.rl.Watch(p.PID, at)
+			}
+			if r.flog != nil {
+				r.flog.Watch(p.PID, at)
 			}
 		}
 		return
@@ -110,6 +128,7 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 	// installer's first key handles; earlier events of the installer are
 	// replayed from the log's ring.
 	r.startLog(s.ID, p.PID, at)
+	r.startFolderLog(s.ID, p.PID, at)
 	users, err := r.deps.Users()
 	if err != nil {
 		r.notes = append(r.notes, "could not list user hives: "+err.Error())
@@ -130,6 +149,7 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 		r.deps.Log("session %s: first snapshot failed: %v", s.ID, err)
 		r.tracker.Abort(at, "first snapshot failed")
 		_, _ = r.stopLog()
+		_, _ = r.stopFolderLog()
 		return
 	}
 	r.notes = append(r.notes, r.before.Warnings...)
@@ -217,6 +237,9 @@ func (r *Runner) ProcessStopped(pid uint32, at time.Time) {
 	if r.rl != nil {
 		r.rl.Unwatch(pid, at)
 	}
+	if r.flog != nil {
+		r.flog.Unwatch(pid, at)
+	}
 }
 
 func (r *Runner) startLog(id string, pid uint32, at time.Time) {
@@ -249,6 +272,36 @@ func (r *Runner) stopLog() (*reglog.Result, error) {
 	return &res, err
 }
 
+func (r *Runner) startFolderLog(id string, pid uint32, at time.Time) {
+	r.flog = nil
+	if !r.deps.FolderLog || r.deps.FolderSetup == nil || r.deps.Folders == nil {
+		return
+	}
+	if r.deps.StartFolderLog == nil {
+		r.notes = append(r.notes, "the folder event log is not available on this platform; no folder creators listed")
+		return
+	}
+	fl, err := r.deps.StartFolderLog()
+	if err != nil {
+		r.deps.Log("session %s: folder log not started: %v", id, err)
+		r.notes = append(r.notes, "the folder event log could not start, no folder creators listed: "+err.Error())
+		return
+	}
+	fl.Watch(pid, at)
+	r.flog = fl
+	r.deps.Log("session %s: folder log started", id)
+}
+
+// stopFolderLog ends the folder log; the result is nil when none ran.
+func (r *Runner) stopFolderLog() (*filelog.Result, error) {
+	if r.flog == nil {
+		return nil, nil
+	}
+	res, err := r.flog.Finish()
+	r.flog = nil
+	return &res, err
+}
+
 // Tick ends a finished session and writes its report. It returns the report
 // directory when one was written.
 func (r *Runner) Tick(ctx context.Context, now time.Time) (string, error) {
@@ -271,6 +324,7 @@ func (r *Runner) Stop(ctx context.Context, now time.Time, note string) (string, 
 func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) {
 	if !r.beginOK || r.before == nil {
 		_, _ = r.stopLog()
+		_, _ = r.stopFolderLog()
 		return "", nil
 	}
 	r.beginOK = false
@@ -302,6 +356,7 @@ func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) 
 	// The log runs until the second snapshot is complete, so late writes
 	// are attributed too.
 	logRes, logErr := r.stopLog()
+	flogRes, flogErr := r.stopFolderLog()
 	if err != nil {
 		return "", fmt.Errorf("session %s: second snapshot: %w", s.ID, err)
 	}
@@ -369,6 +424,19 @@ func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) 
 			}
 			r.deps.Log("session %s: %d new and %d deleted folders (%d filtered)", s.ID,
 				len(fres.res.Added), len(fres.res.Deleted), len(rep.Folders.Noise))
+			if flogRes != nil {
+				filelog.Attribute(rep.Folders, rep.Session, *flogRes)
+				l := rep.Folders.Log
+				r.deps.Log("session %s: folder log: %d new folders by session processes, %d listed, %d inside listed ones",
+					s.ID, l.Watched, l.Attributed, l.Inside)
+				if flogErr != nil {
+					notes = append(notes, "the folder event log failed during the session, folder creators may be missing: "+flogErr.Error())
+				}
+				if l.EventsLost > 0 || l.BuffersLost > 0 {
+					notes = append(notes, fmt.Sprintf("the folder event log lost %d events and %d buffers; some new folders may have no creator listed",
+						l.EventsLost, l.BuffersLost))
+				}
+			}
 		}
 	}
 	rep.Warnings = append(dedupe(notes), "session ended: "+s.EndNote)

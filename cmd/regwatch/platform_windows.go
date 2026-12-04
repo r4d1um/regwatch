@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
+	"github.com/r4d1um/regwatch/internal/filelog"
 	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/logring"
 	"github.com/r4d1um/regwatch/internal/proc"
@@ -25,6 +26,7 @@ import (
 const (
 	consoleSession         = etw.DefaultSessionName + " (console)"
 	consoleRegistrySession = etw.DefaultRegistrySessionName + " (console)"
+	consoleFileSession     = etw.DefaultFileSessionName + " (console)"
 )
 
 // platformCommand handles the Windows-only commands.
@@ -38,7 +40,7 @@ func platformCommand(args []string) (bool, error) {
 	return false, nil
 }
 
-func windowsDeps(registrySession string) session.Deps {
+func windowsDeps(registrySession, fileSession string) session.Deps {
 	return session.Deps{Suspend: proc.Suspend, Saver: snapshot.RegSaver{}, Users: snapshot.LoadedUsers,
 		Folders: func(bool) folders.Lister { return folders.OS{} },
 		StartRegistryLog: func() (session.RegistryLog, error) {
@@ -47,6 +49,15 @@ func windowsDeps(registrySession string) session.Deps {
 			}, 10*time.Second)
 			if err != nil {
 				return nil, err // not a typed nil in the interface
+			}
+			return l, nil
+		},
+		StartFolderLog: func() (session.FolderLog, error) {
+			l, err := filelog.Start(func(ready func(), stopped func(etw.FileStats)) etw.FileSource {
+				return etw.KernelFile{SessionName: fileSession, Ready: ready, Stopped: stopped}
+			}, 10*time.Second)
+			if err != nil {
+				return nil, err
 			}
 			return l, nil
 		}}
@@ -59,7 +70,7 @@ func runConsole(args []string) error {
 		return err
 	}
 	c.Log = logring.New(500, os.Stdout)
-	c.Deps = windowsDeps(consoleRegistrySession)
+	c.Deps = windowsDeps(consoleRegistrySession, consoleFileSession)
 	c.NewSource = func(ready func()) etw.Source {
 		return etw.KernelProcess{SessionName: consoleSession, Ready: ready}
 	}
@@ -83,7 +94,7 @@ func runService(args []string) error {
 	}
 	defer logFile.Close()
 	c.Log = logring.New(500, logFile)
-	c.Deps = windowsDeps(etw.DefaultRegistrySessionName)
+	c.Deps = windowsDeps(etw.DefaultRegistrySessionName, etw.DefaultFileSessionName)
 	c.NewSource = func(ready func()) etw.Source { return etw.KernelProcess{Ready: ready} }
 	return runAsService("RegWatch", func(ctx context.Context, ready func()) error {
 		c.Ready = ready

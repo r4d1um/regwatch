@@ -291,11 +291,11 @@ func TestAttribute(t *testing.T) {
 	}
 
 	// A later process that reused PID 11 gets its own image.
-	if got := imageOf(11, sec(70), r.Session.Processes); got != `C:\later.exe` {
-		t.Errorf("imageOf reused pid = %q", got)
+	if got := r.Session.ImageAt(11, sec(70)); got != `C:\later.exe` {
+		t.Errorf("ImageAt reused pid = %q", got)
 	}
-	if got := imageOf(99, sec(1), r.Session.Processes); got != "" {
-		t.Errorf("imageOf unknown = %q", got)
+	if got := r.Session.ImageAt(99, sec(1)); got != "" {
+		t.Errorf("ImageAt unknown = %q", got)
 	}
 }
 

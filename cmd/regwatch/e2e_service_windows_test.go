@@ -81,6 +81,7 @@ func TestEndToEndService(t *testing.T) {
 	getJSON(t, "/api/settings", &doc)
 	doc["settings"].(map[string]any)["grace"] = "3s"
 	doc["settings"].(map[string]any)["folders"].(map[string]any)["roots"] = []string{froot}
+	doc["settings"].(map[string]any)["folders"].(map[string]any)["log"] = true
 	if code, body := putJSON(t, "/api/settings", doc); code != 200 {
 		t.Fatalf("put settings: %d %s", code, body)
 	}
@@ -117,6 +118,7 @@ func TestEndToEndService(t *testing.T) {
 	}
 	id := list.Reports[0].ID
 	r := checkInstallReport(t, filepath.Join(data, "reports", id, "report.json"), dir)
+	checkCreators(t, r, froot)
 	checkFolders(t, r, filepath.Join(data, "reports", id, "report.json"), froot)
 	if code := getJSON(t, "/reports/"+id+"/report.html", nil); code != 200 {
 		t.Errorf("report.html over HTTP: %d", code)

@@ -133,6 +133,7 @@ only:
 | `-once` | exit after the first report |
 | `-keep-hives` | keep the raw snapshot files under `DIR\work` |
 | `-registry-log` | log registry events and name the writing process of each change |
+| `-folder-log` | log file events and name the process that created each new folder |
 
 ### Which process wrote a change
 
@@ -169,6 +170,15 @@ not tracked in that session and the report says so. Folders that cannot be
 read are skipped in both listings, so they never show up as new or deleted.
 The overview page and `/metrics` (`regwatch_folder_warm_up_*`) show the last
 warm-up.
+
+With "Show which process created each new folder" on (setting
+`folders.log`, off by default), every new folder gets a `creators` list in
+`report.json` and a "by ..." line in `report.html`, from ETW file events
+during the session. A creator marked `~` only created folders inside it
+(the folder itself existed when the log started or was made by a process
+outside the session). A `folders.log` section counts the events and lists
+new folders of the session's processes that left no listed change, such as
+temporary folders removed again.
 
 Each report then has a `cleanup.ps1`:
 

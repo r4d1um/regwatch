@@ -141,6 +141,7 @@
             <label class="field" data-field="folders.warm_up"><span class="label">Warm-up between sessions</span>
               <input type="text" id="f-folder-warm" spellcheck="false" placeholder="3h">
               <span class="hint">How often the folders are listed in the background (low I/O priority, also when the service starts), so the first listing of an install reads them from the cache: on a test machine 7m39s cold, 6s warm. 10m to 24h, or 0s for never.</span></label>
+            <label class="check field" data-field="folders.log"><input type="checkbox" id="f-folder-log"> <span><b>Show which process created each new folder</b><br><span class="hint">Logs file events (ETW) while a session runs and lists the creating process next to each new folder. Costs some CPU during sessions.</span></span></label>
           </div>
           <div class="panel">
             <div class="panel-head"><h2>Folder noise rules</h2></div>

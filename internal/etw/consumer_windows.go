@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -204,6 +205,7 @@ var (
 	procNtQueryInformationProcess  = ntdll.NewProc("NtQueryInformationProcess")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 	procQueryDosDeviceW            = kernel32.NewProc("QueryDosDeviceW")
+	procGetLongPathNameW           = kernel32.NewProc("GetLongPathNameW")
 )
 
 // DefaultSessionName is the name of the private real-time trace session.
@@ -332,7 +334,7 @@ func (k KernelFile) Run(ctx context.Context, emit func(DirCreated)) error {
 		if d.Time.IsZero() {
 			d.Time = time.Now().UTC()
 		}
-		d.Path = DOSPath(d.Path, devices)
+		d.Path = longPath(DOSPath(d.Path, devices))
 		emit(d)
 	}
 	handle := func(rec *eventRecord) {
@@ -361,6 +363,31 @@ func (k KernelFile) Run(ctx context.Context, emit func(DirCreated)) error {
 		k.Stopped(st)
 	}
 	return err
+}
+
+// longPath expands 8.3 short names (C:\Users\RUNNER~1) to the long names
+// the folder listing reports. It needs the folder to exist; a path that
+// cannot be expanded is returned unchanged.
+func longPath(p string) string {
+	if !strings.Contains(p, "~") || len(p) < 3 || p[1] != ':' {
+		return p
+	}
+	in, err := syscall.UTF16PtrFromString(p)
+	if err != nil {
+		return p
+	}
+	buf := make([]uint16, 512)
+	for {
+		n, _, _ := procGetLongPathNameW.Call(uintptr(unsafe.Pointer(in)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		switch {
+		case n == 0:
+			return p
+		case int(n) > len(buf):
+			buf = make([]uint16, n)
+		default:
+			return syscall.UTF16ToString(buf[:n])
+		}
+	}
 }
 
 // userData is the event payload; it is only valid during the callback.

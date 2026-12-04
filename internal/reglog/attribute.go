@@ -5,7 +5,6 @@ package reglog
 import (
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
 	"github.com/r4d1um/regwatch/internal/hivediff"
@@ -50,7 +49,7 @@ func Attribute(r *report.Report, res Result) {
 					continue
 				}
 				used[wi] = true
-				c.Writers = addWriter(c.Writers, w, !exact, r.Session.Processes)
+				c.Writers = addWriter(c.Writers, w, !exact, r.Session)
 			}
 		}
 	}
@@ -81,7 +80,7 @@ func indexKey(op etw.RegOp, key, value string) string {
 	return op.String() + "|" + strings.ToUpper(value) + "|" + lastComp(key)
 }
 
-func addWriter(ws []report.Writer, w Write, partial bool, procs []report.Process) []report.Writer {
+func addWriter(ws []report.Writer, w Write, partial bool, s report.Session) []report.Writer {
 	for i := range ws {
 		if ws[i].PID == w.PID {
 			ws[i].Count++
@@ -89,24 +88,9 @@ func addWriter(ws []report.Writer, w Write, partial bool, procs []report.Process
 			return ws
 		}
 	}
-	ws = append(ws, report.Writer{PID: w.PID, Image: imageOf(w.PID, w.Time, procs), Count: 1, Partial: partial})
+	ws = append(ws, report.Writer{PID: w.PID, Image: s.ImageAt(w.PID, w.Time), Count: 1, Partial: partial})
 	sort.Slice(ws, func(i, j int) bool { return ws[i].PID < ws[j].PID })
 	return ws
-}
-
-// imageOf finds the session process with pid that ran at t.
-func imageOf(pid uint32, t time.Time, procs []report.Process) string {
-	image := ""
-	for _, p := range procs {
-		if p.PID != pid {
-			continue
-		}
-		if !p.Started.After(t.Add(slack)) && (p.Exited.IsZero() || !p.Exited.Before(t.Add(-slack))) {
-			return p.Image
-		}
-		image = p.Image
-	}
-	return image
 }
 
 func opFor(k hivediff.Kind) (etw.RegOp, bool) {

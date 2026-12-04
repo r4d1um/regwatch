@@ -6,6 +6,13 @@ to main then creates the tag and the GitHub release.
 
 ## Unreleased
 
+- Folders: optional folder event log (setting `folders.log` on the Folders
+  page, `regwatch run -folder-log`): ETW `Microsoft-Windows-Kernel-File`
+  runs during a session and every new folder gets the session processes
+  that created it (`creators`, "by ..." in `report.html`; `~` when a process
+  only created folders inside it). A `folders.log` section counts the events
+  and lists new folders that left no listed change. JSON schema 1, fields
+  added. Off by default.
 - Folders: the default roots are now `%ProgramFiles%`,
   `%ProgramFiles(x86)%`, `%ProgramData%`, `%SystemDrive%\Users` and the
   new shallow root `%SystemDrive%\*` (a root ending in `\*` records only

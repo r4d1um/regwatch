@@ -247,6 +247,15 @@ func TestParseRunFlags(t *testing.T) {
 	if !s.RegistryLog || s.Grace != settings.Defaults().Grace {
 		t.Errorf("-registry-log override: %+v", s)
 	}
+	c, err = parseRunFlags([]string{"-folder-log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = settings.Defaults()
+	c.Override(&s)
+	if !s.Folders.Log || !s.Folders.Enabled || s.RegistryLog {
+		t.Errorf("-folder-log override: %+v", s.Folders)
+	}
 	if c, _ := parseRunFlags(nil); c.Override != nil {
 		t.Error("override without flags")
 	}

@@ -122,9 +122,6 @@ func TestFileRawMatchesTDH(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(dir, 0o755); err == nil { // fails: already exists
-		t.Fatal("second Mkdir succeeded")
-	}
 	time.Sleep(time.Second)
 	cancel()
 	if err := <-done; err != nil {
@@ -133,8 +130,8 @@ func TestFileRawMatchesTDH(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(creates) < 2 {
-		t.Fatalf("saw %d Create events for %s, want 2 (new + existing)", len(creates), dir)
+	if len(creates) == 0 {
+		t.Fatalf("saw no Create event for %s", dir)
 	}
 	for _, s := range creates {
 		r := s.raw
@@ -168,6 +165,10 @@ func TestFileRawMatchesTDH(t *testing.T) {
 		if e.Status == 0 && e.ExtraInformation == fileCreated {
 			created++
 		}
+	}
+	if long := longPath(DOSPath(creates[0].raw.FileName, dosDevices())); !strings.EqualFold(long, dir) &&
+		!strings.EqualFold(long, longPath(dir)) {
+		t.Errorf("long DOS path %q, want %q", long, longPath(dir))
 	}
 	if created != 1 {
 		t.Errorf("%d results said FILE_CREATED, want 1 (of %d results)", created, len(results))

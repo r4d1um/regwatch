@@ -84,7 +84,7 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.mod
       - name: go test (includes the live ETW consumer tests; the runner is admin)
-        run: go test -count=1 -v -run 'TestLayout|TestLive|TestRegistryKeywords' ./internal/etw && go test -count=1 -skip TestLiveSystemDrive ./...
+        run: go test -count=1 -v -run 'TestLayout|TestLive|TestRegistryKeywords|TestFileKeywords|TestFileRawMatchesTDH' ./internal/etw && go test -count=1 -skip TestLiveSystemDrive ./...
       - name: Live folder listing of the system drive and cleanup.ps1 (timings in the log)
         run: go test -count=1 -v -timeout 25m -run 'TestLiveSystemDrive|TestCleanupScriptRuns' ./internal/folders ./internal/report
       - name: End-to-end tests (console + Windows service, fake installer, web API, undo import)

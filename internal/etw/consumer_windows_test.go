@@ -124,3 +124,22 @@ func TestLiveProcessEvents(t *testing.T) {
 		t.Errorf("no stop event for pid %d", pid)
 	}
 }
+
+// TestRegistryKeywords checks the keyword masks against the provider
+// manifest installed on this machine.
+func TestRegistryKeywords(t *testing.T) {
+	kws, err := providerKeywords(kernelRegistryGUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]uint64{}
+	for _, k := range kws {
+		t.Logf("keyword %#06x %s", k.Value, k.Name)
+		got[k.Name] = k.Value
+	}
+	for name, want := range RegistryKeywordNames {
+		if v, ok := got[name]; !ok || v != want {
+			t.Errorf("keyword %s = %#x (present %v), want %#x", name, v, ok, want)
+		}
+	}
+}

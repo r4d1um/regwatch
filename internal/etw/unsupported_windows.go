@@ -22,3 +22,18 @@ type KernelProcess struct {
 func (KernelProcess) Run(context.Context, func(Event)) error {
 	return errors.New("etw: only 64-bit Windows (amd64, arm64) is supported")
 }
+
+// DefaultRegistrySessionName is the name of the registry trace session.
+const DefaultRegistrySessionName = "RegWatch Registry Events"
+
+// KernelRegistry is only implemented for 64-bit Windows.
+type KernelRegistry struct {
+	SessionName string
+	Ready       func()
+	Stopped     func(RegistryStats)
+}
+
+// Run implements RegistrySource.
+func (KernelRegistry) Run(context.Context, func(RegEvent)) error {
+	return errors.New("etw: only 64-bit Windows (amd64, arm64) is supported")
+}

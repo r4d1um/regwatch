@@ -47,6 +47,14 @@ later cleanup.
    Information left out; links are never followed). Comparing both listings
    gives the new folders (topmost only, with files, subfolders and size)
    and the deleted ones.
+9. **Environment variables** – variables set with `setx`, the System
+   Properties dialog or an installer are registry values
+   (`Session Manager\Environment` for the machine, `HKU\<SID>\Environment`
+   for the user), so the snapshots already catch them. The report lists
+   them in their own section: added, changed and deleted variables, and for
+   lists like `Path` only the entries that came or went (or "reordered").
+   `undo.reg` restores them; running programs see the old values only after
+   they restart or you sign out and in.
 
 No kernel driver is involved: nothing to sign, no risk of a blue screen.
 

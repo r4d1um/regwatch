@@ -34,6 +34,9 @@ type Report struct {
 	Warnings []string         `json:"warnings,omitempty"`
 	// RegistryLog is set when the optional registry event log ran.
 	RegistryLog *RegistryLog `json:"registry_log,omitempty"`
+	// Environment lists the persistent environment variables among Changes
+	// (machine: Session Manager\Environment, user: HKU\<SID>\Environment).
+	Environment []EnvChange `json:"environment,omitempty"`
 	// Folders is set when the folder listing ran.
 	Folders *Folders `json:"folders,omitempty"`
 }
@@ -234,6 +237,7 @@ func New(version string, s Session, hives []Hive, kept, noise []hivediff.Change)
 		Session: s, Hives: hives, Summary: hivediff.Summarize(kept), Filtered: len(noise),
 		Changes: convert(kept), Noise: convert(noise),
 	}
+	r.Environment = EnvChanges(r.Changes)
 	return r
 }
 

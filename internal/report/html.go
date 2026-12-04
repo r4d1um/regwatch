@@ -125,6 +125,8 @@ table.fold td.r,table.fold th.r{text-align:right;white-space:nowrap}table.fold t
 .nested{margin-left:18px}details{margin-top:24px}summary{cursor:pointer;font-weight:600}
 .proc td{font-size:13px}.stack code{word-break:break-all}code{font-family:ui-monospace,Consolas,monospace}
 .warn{border-left:4px solid var(--chg);padding:8px 12px;background:var(--panel);margin:8px 0}
+.ent{display:block}.ent.add{color:var(--add)}.ent.del{color:var(--del)}
+details.full{margin-top:4px}details.full summary{font-family:system-ui,sans-serif;font-size:12px;font-weight:400;color:var(--muted)}
 .by{display:block;margin-top:2px;font-family:system-ui,sans-serif;font-size:12px;color:var(--muted);word-break:normal;overflow-wrap:anywhere}
 .key .by{display:inline-block;margin-left:8px}
 .by b{font-weight:600;color:var(--fg)}.by i{font-style:normal;border-bottom:1px dotted var(--muted);cursor:help}
@@ -155,6 +157,7 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 <div class="card"><span>Values changed</span><b>{{.Summary.ValuesChanged}}</b></div>
 <div class="card"><span>Values deleted</span><b>{{.Summary.ValuesDeleted}}</b></div>
 <div class="card"><span>Filtered as noise</span><b>{{.Filtered}}</b></div>
+{{with .Environment}}<div class="card"><span>Environment variables</span><b>{{len .}}</b></div>{{end}}
 {{with .Folders}}<div class="card"><span>Folders added</span><b>{{added .Changes}}</b></div>{{end}}
 </div>
 {{with .RegistryLog}}<h2>Registry event log</h2>
@@ -168,6 +171,14 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 {{with .Session.Processes}}<h2>Processes</h2>
 <div class="panel"><table class="proc stack"><tr class="hd"><th>PID</th><th>Parent</th><th>Image</th><th>Command line</th><th>Started</th><th>Joined</th></tr>
 {{range .}}<tr><td class="s" data-l="PID">{{.PID}}</td><td class="s" data-l="Parent">{{.ParentPID}}</td><td data-l="Image"><code>{{.Image}}</code></td><td{{if not .CommandLine}} class="none"{{end}} data-l="Command line"><code>{{.CommandLine}}</code></td><td class="s" data-l="Started">{{ts .Started}}</td><td class="s" data-l="Joined">{{.Joined}}</td></tr>{{end}}
+</table></div>{{end}}
+{{with .Environment}}<h2>Environment variables</h2>
+<p class="muted">Persistent variables the session set (they are also listed under Changes). Values are shown as stored, <code>%VAR%</code> not expanded. For lists like <code>Path</code> only the entries that came or went are shown; programs already running keep the old values until they restart.</p>
+<div class="panel"><table class="chg env"><colgroup><col style="width:110px"><col style="width:24%"><col><col></colgroup>
+<tr class="hd"><th></th><th>Variable</th><th>Old</th><th>New</th></tr>
+{{range .}}<tr><td class="k"><span class="tag {{.Kind}}">{{label .Kind}}</span></td><td class="v n">{{.Name}} <span class="muted">{{.Scope}}{{if .New}}{{if eq .New.Type "REG_EXPAND_SZ"}}, expandable{{end}}{{end}}</span>{{template "writers" .Writers}}</td>
+{{if and .List .Old .New}}<td class="v o{{if not .EntriesRemoved}} none{{end}}" data-l="Removed">{{range .EntriesRemoved}}<span class="ent del">&minus; {{.}}</span>{{end}}</td><td class="v w" data-l="Added">{{range .EntriesAdded}}<span class="ent add">+ {{.}}</span>{{end}}{{if .Reordered}}<span class="ent muted">entries reordered</span>{{end}}{{if not (or .EntriesAdded .EntriesRemoved .Reordered)}}<span class="ent muted">same entries, spelling changed</span>{{end}}<details class="full"><summary>full value</summary>{{.New.Text}}</details></td>
+{{else}}<td class="v o{{if not .Old}} none{{end}}" data-l="Old">{{with .Old}}{{if .Text}}{{.Text}}{{else}}<span class="muted">(empty)</span>{{end}}{{end}}</td><td class="v w{{if not .New}} none{{end}}" data-l="New">{{with .New}}{{if .Text}}{{.Text}}{{else}}<span class="muted">(empty)</span>{{end}}{{end}}</td>{{end}}</tr>{{end}}
 </table></div>{{end}}
 <h2>Changes</h2>
 {{template "groups" .Changes}}

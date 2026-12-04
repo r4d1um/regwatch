@@ -206,6 +206,9 @@ func printSummary(w io.Writer, r *report.Report, dir string) {
 	for _, row := range rows {
 		fmt.Fprintf(w, "  %s %s\n", paint(row.code, fmt.Sprintf("%6d", row.n)), row.label)
 	}
+	for _, e := range r.Environment {
+		fmt.Fprintf(w, "  %s %s\n", paint("36", "   env"), envLine(e))
+	}
 	for _, warn := range r.Warnings {
 		fmt.Fprintln(w, paint("33", "  ! "+warn))
 	}
@@ -250,4 +253,23 @@ func cmdDump(args []string, stdout io.Writer) error {
 		}
 		return nil
 	})
+}
+
+// envLine is one environment variable change for the console summary.
+func envLine(e report.EnvChange) string {
+	verb := map[hivediff.Kind]string{hivediff.ValueAdded: "added", hivediff.ValueDeleted: "deleted"}[e.Kind]
+	if verb == "" {
+		verb = "changed"
+	}
+	s := fmt.Sprintf("%s %s %s", e.Scope, e.Name, verb)
+	for _, a := range e.EntriesAdded {
+		s += " +" + a
+	}
+	for _, d := range e.EntriesRemoved {
+		s += " -" + d
+	}
+	if e.Reordered {
+		s += " (reordered)"
+	}
+	return s
 }

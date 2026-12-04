@@ -264,6 +264,7 @@ function renderSessionForm() {
   $('f-max').value = draft.max_duration;
   $('f-retention').value = draft.retention_days;
   $('f-keep').checked = draft.keep_hives;
+  $('f-reglog').checked = draft.registry_log;
 }
 
 function bindSessionForm() {
@@ -274,6 +275,7 @@ function bindSessionForm() {
   $('f-max').addEventListener('input', (e) => { draft.max_duration = e.target.value.trim(); changed(); });
   $('f-retention').addEventListener('input', (e) => { draft.retention_days = Math.trunc(Number(e.target.value)); changed(); });
   $('f-keep').addEventListener('change', (e) => { draft.keep_hives = e.target.checked; changed(); });
+  $('f-reglog').addEventListener('change', (e) => { draft.registry_log = e.target.checked; changed(); });
 }
 
 function moveButtons(list, i, rerender) {

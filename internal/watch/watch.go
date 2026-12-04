@@ -21,7 +21,8 @@ import (
 
 // Options configure the loop.
 type Options struct {
-	// Deps for the session runner; KeepHives is taken from the settings.
+	// Deps for the session runner; KeepHives and RegistryLog are taken from
+	// the settings.
 	Deps  session.Deps
 	Store *settings.Store
 	// Override changes the settings for this process only (flags of
@@ -189,12 +190,12 @@ func (l *loop) apply() error {
 		return nil
 	}
 	d := l.o.Deps
-	d.KeepHives = s.KeepHives
+	d.KeepHives, d.RegistryLog = s.KeepHives, s.RegistryLog
 	l.runner = session.New(d, detect.NewTracker(c.Matcher, c.Config), c.Filter)
 	l.cur, l.pending = s, false
 	l.o.Stats.update(func(st *Status) { st.SettingsApplied++; st.SettingsPending = false })
-	l.o.Deps.Log("settings applied: %d detection rules, %d noise rules, grace %s, end when %s, max %s, keep reports %s",
-		len(s.Detection), len(s.Noise), c.Config.Grace, c.Config.EndWhen, c.Config.MaxDuration, retention(s))
+	l.o.Deps.Log("settings applied: %d detection rules, %d noise rules, grace %s, end when %s, max %s, keep reports %s, registry log %s",
+		len(s.Detection), len(s.Noise), c.Config.Grace, c.Config.EndWhen, c.Config.MaxDuration, retention(s), onOff(s.RegistryLog))
 	return nil
 }
 
@@ -203,6 +204,13 @@ func retention(s settings.Settings) string {
 		return "forever"
 	}
 	return fmt.Sprintf("%d days", s.RetentionDays)
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }
 
 func (l *loop) applyIfIdle() {

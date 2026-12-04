@@ -3,8 +3,10 @@
 package report
 
 import (
+	"fmt"
 	"html/template"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/hivediff"
@@ -15,6 +17,7 @@ type group struct {
 	Key     string
 	Kind    hivediff.Kind // key_added / key_deleted, or "" when only values changed
 	Nested  bool
+	Writers []Writer // of the key change itself
 	Changes []Change
 }
 
@@ -22,7 +25,7 @@ func groups(cs []Change) []group {
 	var out []group
 	for _, c := range cs {
 		if c.Value == nil { // key change starts its own group
-			out = append(out, group{Key: c.Key, Kind: c.Kind, Nested: c.Nested})
+			out = append(out, group{Key: c.Key, Kind: c.Kind, Nested: c.Nested, Writers: c.Writers})
 			continue
 		}
 		if len(out) == 0 || out[len(out)-1].Key != c.Key {
@@ -52,6 +55,20 @@ var funcs = template.FuncMap{
 			hivediff.KeyAdded: "key added", hivediff.KeyDeleted: "key deleted",
 			hivediff.ValueAdded: "added", hivediff.ValueDeleted: "deleted", hivediff.ValueChanged: "changed",
 		}[k]
+	},
+	"writer": func(w Writer) string {
+		name := w.Image
+		if i := strings.LastIndexAny(name, `\/`); i >= 0 {
+			name = name[i+1:]
+		}
+		if name == "" {
+			name = "pid"
+		}
+		s := fmt.Sprintf("%s (%d)", name, w.PID)
+		if w.Count > 1 {
+			s += fmt.Sprintf(" \u00d7%d", w.Count)
+		}
+		return s
 	},
 	"dur": func(a, b time.Time) string {
 		if a.IsZero() || b.IsZero() {
@@ -90,6 +107,9 @@ td.v{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:bre
 .nested{margin-left:18px}details{margin-top:24px}summary{cursor:pointer;font-weight:600}
 .proc td{font-size:13px}.proc code{word-break:break-all}@media (max-width:600px){.proc td:nth-child(4),.proc th:nth-child(4){display:none}}code{font-family:ui-monospace,Consolas,monospace}
 .warn{border-left:4px solid var(--chg);padding:8px 12px;background:var(--panel);margin:8px 0}
+.by{display:block;margin-top:2px;font-family:system-ui,sans-serif;font-size:12px;color:var(--muted);word-break:normal;overflow-wrap:anywhere}
+.key .by{display:inline-block;margin-left:8px}
+.by b{font-weight:600;color:var(--fg)}.by i{font-style:normal;border-bottom:1px dotted var(--muted);cursor:help}
 </style>
 </head>
 <body><main>
@@ -104,6 +124,14 @@ td.v{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:bre
 <div class="card"><span>Values deleted</span><b>{{.Summary.ValuesDeleted}}</b></div>
 <div class="card"><span>Filtered as noise</span><b>{{.Filtered}}</b></div>
 </div>
+{{with .RegistryLog}}<h2>Registry event log</h2>
+<div class="panel"><table><tr><th>Events</th><th>Of session processes</th><th>Writes</th><th>Matched to a change</th><th>Unknown key</th><th>Lost</th></tr>
+<tr><td>{{.Events}}</td><td>{{.WatchedEvents}}</td><td>{{.Writes}}{{if .Dropped}} (+{{.Dropped}} not kept){{end}}</td><td>{{.Attributed}}</td><td>{{.Unresolved}}</td><td>{{.EventsLost}} events, {{.BuffersLost}} buffers</td></tr></table></div>
+<p class="muted">Which process wrote a change comes from ETW registry events; the snapshots stay the source of truth. <i>~</i> marks a match by the end of the key path only (the handle was opened before the log started).</p>
+{{with .Unmatched}}<details><summary>Writes without a listed change ({{len .}})</summary>
+<div class="panel"><table class="proc"><tr><th>Time</th><th>PID</th><th>Operation</th><th>Key</th><th>Value</th></tr>
+{{range .}}<tr><td>{{ts .Time}}</td><td>{{.PID}}</td><td>{{.Op}}</td><td><code>{{if .Partial}}~ {{end}}{{if .Key}}{{.Key}}{{else}}(unknown){{end}}</code></td><td><code>{{if .Value}}{{vname .Value}}{{end}}</code></td></tr>{{end}}
+</table></div></details>{{end}}{{end}}
 {{with .Session.Processes}}<h2>Processes</h2>
 <div class="panel"><table class="proc"><tr><th>PID</th><th>Parent</th><th>Image</th><th>Command line</th><th>Started</th><th>Joined</th></tr>
 {{range .}}<tr><td>{{.PID}}</td><td>{{.ParentPID}}</td><td><code>{{.Image}}</code></td><td><code>{{.CommandLine}}</code></td><td>{{ts .Started}}</td><td>{{.Joined}}</td></tr>{{end}}
@@ -118,13 +146,14 @@ td.v{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:bre
 </table></div>
 </main></body></html>
 {{define "groups"}}{{range groups .}}<div class="panel{{if .Nested}} nested{{end}}">
-<div class="key">{{if .Kind}}<span class="tag {{.Kind}}">{{label .Kind}}</span>{{end}}{{.Key}}</div>
+<div class="key">{{if .Kind}}<span class="tag {{.Kind}}">{{label .Kind}}</span>{{end}}{{.Key}}{{template "writers" .Writers}}</div>
 {{if .Changes}}<table class="chg"><colgroup><col style="width:110px"><col style="width:24%"><col style="width:13%"><col><col></colgroup>
 <tr><th></th><th>Value</th><th>Type</th><th>Old</th><th>New</th></tr>
-{{range .Changes}}<tr><td><span class="tag {{.Kind}}">{{label .Kind}}</span></td><td class="v">{{vname .Value}}{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}</td>
+{{range .Changes}}<tr><td><span class="tag {{.Kind}}">{{label .Kind}}</span></td><td class="v">{{vname .Value}}{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}{{template "writers" .Writers}}</td>
 <td>{{if .New}}{{.New.Type}}{{else if .Old}}{{.Old.Type}}{{end}}</td>
 <td class="v">{{if .Old}}{{.Old.Display}}{{end}}</td><td class="v">{{if .New}}{{.New.Display}}{{end}}</td></tr>{{end}}
-</table>{{end}}</div>{{end}}{{end}}`))
+</table>{{end}}</div>{{end}}{{end}}
+{{define "writers"}}{{with .}}<span class="by">by {{range $i, $w := .}}{{if $i}}, {{end}}{{if $w.Partial}}<i title="matched by the end of the key path only">~</i>{{end}}<b title="{{$w.Image}}">{{writer $w}}</b>{{end}}</span>{{end}}{{end}}`))
 
 // WriteHTML writes the self-contained HTML report (no external resources).
 func (r *Report) WriteHTML(w io.Writer) error {

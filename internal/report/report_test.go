@@ -139,3 +139,43 @@ func TestHTMLIsSelfContained(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLWriters(t *testing.T) {
+	kept, filtered := scenario(t)
+	r := New("test", Session{ID: "s1"}, nil, kept, filtered)
+	var html bytes.Buffer
+	if err := r.WriteHTML(&html); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(html.String(), "Registry event log") || strings.Contains(html.String(), `class="by"`) {
+		t.Error("registry log shown without a log")
+	}
+
+	for i := range r.Changes {
+		c := &r.Changes[i]
+		switch {
+		case c.Kind == hivediff.KeyAdded && strings.HasSuffix(c.Key, `\Contoso\Widget`):
+			c.Writers = []Writer{{PID: 4120, Image: `C:\Users\ops\Downloads\WidgetSetup.exe`, Count: 1}}
+		case c.Value != nil && *c.Value == "core.dll" || c.Value != nil && strings.HasSuffix(*c.Value, `core.dll`):
+			c.Writers = []Writer{{PID: 4120, Image: `C:\Users\ops\Downloads\WidgetSetup.exe`, Count: 2, Partial: true},
+				{PID: 5040, Image: `C:\Windows\System32\msiexec.exe`, Count: 1}}
+		}
+	}
+	v := "Cache"
+	r.RegistryLog = &RegistryLog{Events: 2233, WatchedEvents: 91, Writes: 7, Attributed: 5, EventsLost: 3,
+		Unmatched: []Write{{PID: 4120, Op: "set_value", Key: `HKU\S-1\Software\Contoso`, Value: &v}, {PID: 4120, Op: "delete_key", Partial: true}}}
+	html.Reset()
+	if err := r.WriteHTML(&html); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`by <b title="C:\Users\ops\Downloads\WidgetSetup.exe">WidgetSetup.exe (4120)</b>`,
+		`<i title="matched by the end of the key path only">~</i><b title="C:\Users\ops\Downloads\WidgetSetup.exe">WidgetSetup.exe (4120) ×2</b>, <b title="C:\Windows\System32\msiexec.exe">msiexec.exe (5040)</b>`,
+		"Registry event log", "<td>2233</td>", "3 events, 0 buffers", "Writes without a listed change (2)",
+		`<code>HKU\S-1\Software\Contoso</code>`, `<code>~ (unknown)</code>`,
+	} {
+		if !strings.Contains(html.String(), want) {
+			t.Errorf("HTML misses %q", want)
+		}
+	}
+}

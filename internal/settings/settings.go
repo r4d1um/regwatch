@@ -2,7 +2,8 @@
 
 // Package settings holds everything the user can change in the web UI:
 // detection rules, noise rules, grace period, end mode, maximum duration,
-// retention and whether raw snapshots are kept. The defaults in code are
+// retention, whether raw snapshots are kept and whether the registry event
+// log runs. The defaults in code are
 // only the initial values; the saved file wins.
 package settings
 
@@ -79,8 +80,12 @@ type Settings struct {
 	EndWhen       detect.EndWhen `json:"end_when"`
 	RetentionDays int            `json:"retention_days"` // 0 keeps reports forever
 	KeepHives     bool           `json:"keep_hives"`
-	Detection     []detect.Rule  `json:"detection_rules"`
-	Noise         []noise.Rule   `json:"noise_rules"`
+	// RegistryLog records registry events (ETW Kernel-Registry) during a
+	// session to say which process wrote each change. Off by default: it
+	// costs some CPU while a session runs.
+	RegistryLog bool          `json:"registry_log"`
+	Detection   []detect.Rule `json:"detection_rules"`
+	Noise       []noise.Rule  `json:"noise_rules"`
 }
 
 // Defaults returns the initial settings.

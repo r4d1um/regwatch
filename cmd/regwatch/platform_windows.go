@@ -9,17 +9,22 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"time"
 
 	"github.com/r4d1um/regwatch/internal/etw"
 	"github.com/r4d1um/regwatch/internal/logring"
 	"github.com/r4d1um/regwatch/internal/proc"
+	"github.com/r4d1um/regwatch/internal/reglog"
 	"github.com/r4d1um/regwatch/internal/session"
 	"github.com/r4d1um/regwatch/internal/snapshot"
 )
 
-// consoleSession is the ETW session name of "regwatch run"; the service
-// uses etw.DefaultSessionName, so both can run at the same time.
-const consoleSession = etw.DefaultSessionName + " (console)"
+// ETW session names of "regwatch run"; the service uses the default names,
+// so both can run at the same time.
+const (
+	consoleSession         = etw.DefaultSessionName + " (console)"
+	consoleRegistrySession = etw.DefaultRegistrySessionName + " (console)"
+)
 
 // platformCommand handles the Windows-only commands.
 func platformCommand(args []string) (bool, error) {
@@ -32,8 +37,17 @@ func platformCommand(args []string) (bool, error) {
 	return false, nil
 }
 
-func windowsDeps() session.Deps {
-	return session.Deps{Suspend: proc.Suspend, Saver: snapshot.RegSaver{}, Users: snapshot.LoadedUsers}
+func windowsDeps(registrySession string) session.Deps {
+	return session.Deps{Suspend: proc.Suspend, Saver: snapshot.RegSaver{}, Users: snapshot.LoadedUsers,
+		StartRegistryLog: func() (session.RegistryLog, error) {
+			l, err := reglog.Start(func(ready func(), stopped func(etw.RegistryStats)) etw.RegistrySource {
+				return etw.KernelRegistry{SessionName: registrySession, Ready: ready, Stopped: stopped}
+			}, 10*time.Second)
+			if err != nil {
+				return nil, err // not a typed nil in the interface
+			}
+			return l, nil
+		}}
 }
 
 // runConsole watches process starts in the foreground (Ctrl+C to stop).
@@ -43,7 +57,7 @@ func runConsole(args []string) error {
 		return err
 	}
 	c.Log = logring.New(500, os.Stdout)
-	c.Deps = windowsDeps()
+	c.Deps = windowsDeps(consoleRegistrySession)
 	c.NewSource = func(ready func()) etw.Source {
 		return etw.KernelProcess{SessionName: consoleSession, Ready: ready}
 	}
@@ -67,7 +81,7 @@ func runService(args []string) error {
 	}
 	defer logFile.Close()
 	c.Log = logring.New(500, logFile)
-	c.Deps = windowsDeps()
+	c.Deps = windowsDeps(etw.DefaultRegistrySessionName)
 	c.NewSource = func(ready func()) etw.Source { return etw.KernelProcess{Ready: ready} }
 	return runAsService("RegWatch", func(ctx context.Context, ready func()) error {
 		c.Ready = ready

@@ -31,6 +31,47 @@ type Report struct {
 	Changes  []Change         `json:"changes"`
 	Noise    []Change         `json:"noise"`
 	Warnings []string         `json:"warnings,omitempty"`
+	// RegistryLog is set when the optional registry event log ran.
+	RegistryLog *RegistryLog `json:"registry_log,omitempty"`
+}
+
+// RegistryLog summarizes the registry events (ETW
+// Microsoft-Windows-Kernel-Registry) used to say which process wrote each
+// change. It is a hint: the snapshots stay the source of truth.
+type RegistryLog struct {
+	Events        uint64 `json:"events"`         // registry events seen, all processes
+	WatchedEvents uint64 `json:"watched_events"` // events of session processes
+	Writes        int    `json:"writes"`         // successful writes by session processes
+	Attributed    int    `json:"attributed"`     // writes matched to a listed change
+	Unresolved    int    `json:"unresolved"`     // writes whose key could not be named
+	Dropped       int    `json:"dropped"`        // writes beyond the log limit
+	EventsLost    uint32 `json:"events_lost"`    // events the trace session lost
+	BuffersLost   uint32 `json:"buffers_lost"`   // real-time buffers lost
+	// Unmatched are writes that left no listed change: a value rewritten
+	// with the same data, a key outside the compared hives, a key created
+	// and deleted again. Capped.
+	Unmatched []Write `json:"unmatched_writes,omitempty"`
+}
+
+// Write is one registry write of a session process.
+type Write struct {
+	Time  time.Time `json:"time"`
+	PID   uint32    `json:"pid"`
+	Op    string    `json:"op"` // create_key, delete_key, set_value, delete_value
+	Key   string    `json:"key"`
+	Value *string   `json:"value,omitempty"`
+	// Partial: only the trailing part of the key path is known (the handle
+	// it was written through was opened before the log started).
+	Partial bool `json:"partial,omitempty"`
+}
+
+// Writer is a process that made a change, according to the registry log.
+type Writer struct {
+	PID   uint32 `json:"pid"`
+	Image string `json:"image,omitempty"`
+	Count int    `json:"count"` // matching writes
+	// Partial: matched by the trailing part of the key path only.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // Session describes what triggered the snapshots and which processes ran.
@@ -70,6 +111,7 @@ type Change struct {
 	Old       *Data         `json:"old,omitempty"`
 	New       *Data         `json:"new,omitempty"`
 	Noise     string        `json:"noise_rule,omitempty"`
+	Writers   []Writer      `json:"writers,omitempty"` // from the registry log
 }
 
 // Data is a value payload; Raw is base64 in JSON.

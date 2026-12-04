@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"github.com/r4d1um/regwatch/internal/hive/hivetest"
 	"github.com/r4d1um/regwatch/internal/noise"
 	"github.com/r4d1um/regwatch/internal/proc"
+	"github.com/r4d1um/regwatch/internal/reglog"
+	"github.com/r4d1um/regwatch/internal/reglog/reglogtest"
 	"github.com/r4d1um/regwatch/internal/report"
 )
 
@@ -155,5 +158,143 @@ func TestFirstSnapshotFailureAbortsSession(t *testing.T) {
 	}
 	if d, _ := r.Stop(ctx, t0.Add(time.Minute), "stop"); d != "" {
 		t.Fatal("no report without a first snapshot")
+	}
+}
+
+// runScenario runs the demo session (same PIDs as reglogtest) with the
+// given registry log settings and returns the report.
+func runScenario(t *testing.T, enabled bool, start func() (RegistryLog, error)) report.Report {
+	t.Helper()
+	ctx := context.Background()
+	fp := &fakeProc{}
+	r, _, _ := newRunner(t, fp, false)
+	r.deps.RegistryLog, r.deps.StartRegistryLog = enabled, start
+	ev := func(sec int) time.Time { return t0.Add(time.Duration(sec) * time.Second) }
+	r.ProcessStarted(ctx, detect.Process{PID: reglogtest.PIDSetup, PPID: 3312, Image: `C:\Users\ops\Downloads\WidgetSetup.exe`}, ev(0))
+	r.ProcessStarted(ctx, detect.Process{PID: reglogtest.PIDMsiClient, PPID: reglogtest.PIDSetup, Image: `C:\Windows\System32\msiexec.exe`,
+		CommandLine: `msiexec.exe /i widget.msi`}, ev(3))
+	r.ProcessStarted(ctx, detect.Process{PID: reglogtest.PIDLateWriter, PPID: 700, Image: `C:\Windows\System32\msiexec.exe`,
+		CommandLine: `C:\Windows\system32\msiexec.exe /V`}, ev(4))
+	r.ProcessStarted(ctx, detect.Process{PID: reglogtest.PIDMsiServer, PPID: reglogtest.PIDLateWriter, Image: `C:\Windows\System32\msiexec.exe`,
+		CommandLine: `MsiExec.exe -Embedding 6F1A0C`}, ev(20))
+	r.ProcessStopped(reglogtest.PIDMsiServer, ev(40))
+	r.ProcessStopped(reglogtest.PIDMsiClient, ev(70))
+	r.ProcessStopped(reglogtest.PIDSetup, ev(72))
+	r.ProcessStopped(reglogtest.PIDLateWriter, ev(80))
+	dir, err := r.Tick(ctx, ev(95))
+	if err != nil || dir == "" {
+		t.Fatalf("no report: %v", err)
+	}
+	var rep report.Report
+	b, err := os.ReadFile(filepath.Join(dir, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+func writers(rep report.Report, key, value string) string {
+	for _, list := range [][]report.Change{rep.Changes, rep.Noise} {
+		for _, c := range list {
+			v := ""
+			if c.Value != nil {
+				v = *c.Value
+			}
+			if strings.EqualFold(c.Key, key) && v == value {
+				var out []string
+				for _, w := range c.Writers {
+					s := fmt.Sprintf("%d x%d", w.PID, w.Count)
+					if w.Partial {
+						s += " partial"
+					}
+					out = append(out, s)
+				}
+				return strings.Join(out, ",")
+			}
+		}
+	}
+	return "missing change"
+}
+
+func TestRegistryLogAttribution(t *testing.T) {
+	src := reglogtest.Source{Events: reglogtest.InstallScenario(t0), Lost: 2}
+	rep := runScenario(t, true, func() (RegistryLog, error) { return reglog.Start(src.New(), time.Second) })
+
+	sw := `HKLM\SOFTWARE\`
+	cases := []struct{ key, value, want string }{
+		{sw + `Contoso\Widget`, "", "4120 x1"},           // key added
+		{sw + `Contoso\Widget`, "InstallDir", "4120 x1"}, // nested value
+		{sw + `Contoso\Widget`, "Version", "4120 x2"},    // twice; the reused PID 5040 at 90 s is not counted
+		{sw + `Contoso\WidgetBeta`, "", "4120 x1"},       // key deleted
+		{sw + `Microsoft\Windows\CurrentVersion\SharedDLLs`, `C:\Program Files\Common Files\Contoso\core.dll`, "4120 x1 partial"},
+		{sw + `Microsoft\Windows\CurrentVersion\Run`, "ContosoWidgetTray", "5040 x1"}, // replayed: 5040 joined after writing
+		{sw + `Microsoft\Windows\CurrentVersion\Run`, "ContosoUpdaterOld", "5040 x1"},
+		{sw + `Classes\Contoso.Widget.Document\shell\open\command`, "", "4188 x1"},
+		{`HKLM\SYSTEM\ControlSet001\Services\ContosoWidgetSvc`, "", "5040 x1"},
+		{`HKU\` + hivetest.SampleSID + `\Software\Contoso`, "", "4120 x1"},
+		{`HKU\` + hivetest.SampleSID + `\Software\Contoso\Widget\Settings`, "Language", "4120 x1"},
+		{sw + `Microsoft\Cryptography\RNG`, "Seed", ""}, // noise by a process outside the session
+	}
+	for _, c := range cases {
+		if got := writers(rep, c.key, c.value); got != c.want {
+			t.Errorf("%s [%s]: writers %q, want %q", c.key, c.value, got, c.want)
+		}
+	}
+	l := rep.RegistryLog
+	if l == nil {
+		t.Fatal("no registry_log in the report")
+	}
+	var unmatched []string
+	for _, u := range l.Unmatched {
+		unmatched = append(unmatched, u.Op+" "+*u.Value)
+	}
+	if strings.Join(unmatched, ",") != "set_value Cache,delete_value Cache" {
+		t.Errorf("unmatched = %v", unmatched)
+	}
+	if l.EventsLost != 2 || l.Unresolved != 0 || l.Attributed != l.Writes-2 {
+		t.Errorf("log = %+v", *l)
+	}
+	if !hasWarning(rep, "lost 2 events") {
+		t.Errorf("no lost-events warning: %v", rep.Warnings)
+	}
+	for _, c := range rep.Changes {
+		for _, w := range c.Writers {
+			if w.Image == "" {
+				t.Errorf("%s: writer %d without image", c.Key, w.PID)
+			}
+		}
+	}
+}
+
+func hasWarning(rep report.Report, s string) bool {
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRegistryLogOffOrUnavailable(t *testing.T) {
+	started := false
+	start := func() (RegistryLog, error) { started = true; return nil, errors.New("access denied") }
+	if rep := runScenario(t, false, start); rep.RegistryLog != nil || started {
+		t.Errorf("disabled: log %+v, started %v", rep.RegistryLog, started)
+	}
+	rep := runScenario(t, true, start)
+	if rep.RegistryLog != nil || !hasWarning(rep, "could not start") || !hasWarning(rep, "access denied") {
+		t.Errorf("failing start: log %+v, warnings %v", rep.RegistryLog, rep.Warnings)
+	}
+	rep = runScenario(t, true, nil)
+	if rep.RegistryLog != nil || !hasWarning(rep, "not available on this platform") {
+		t.Errorf("no platform support: warnings %v", rep.Warnings)
+	}
+	for _, c := range rep.Changes {
+		if c.Writers != nil {
+			t.Fatalf("writers without a log: %+v", c)
+		}
 	}
 }

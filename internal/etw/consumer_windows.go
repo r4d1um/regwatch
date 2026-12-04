@@ -156,14 +156,17 @@ const (
 	eventTraceControlStop     = 1
 	eventControlCodeEnable    = 1
 	traceLevelInformation     = 4
+	traceLevelVerbose         = 5
 	processTraceModeRealTime  = 0x00000100
 	processTraceModeEventRec  = 0x10000000
 	invalidProcessTraceHandle = ^uint64(0)
 
-	errorAccessDenied     = 5
-	errorInvalidParameter = 87
-	errorAlreadyExists    = 183
-	errorCancelled        = 1223
+	errorAccessDenied       = 5
+	errorInvalidParameter   = 87
+	errorAlreadyExists      = 183
+	errorInsufficientBuf    = 122
+	errorCancelled          = 1223
+	eventKeywordInformation = 0 // EVENT_FIELD_TYPE
 
 	processQueryLimitedInformation = 0x1000
 	processCommandLineInformation  = 60
@@ -174,6 +177,10 @@ const (
 // Microsoft-Windows-Kernel-Process {22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}.
 var kernelProcessGUID = syscall.GUID{Data1: 0x22FB2CD6, Data2: 0x0E7B, Data3: 0x422B,
 	Data4: [8]byte{0xA0, 0xC7, 0x2F, 0xAD, 0x1F, 0xD0, 0xE7, 0x16}}
+
+// Microsoft-Windows-Kernel-Registry {70EB4F03-C1DE-4F73-A051-33D13D5413BD}.
+var kernelRegistryGUID = syscall.GUID{Data1: 0x70EB4F03, Data2: 0xC1DE, Data3: 0x4F73,
+	Data4: [8]byte{0xA0, 0x51, 0x33, 0xD1, 0x3D, 0x54, 0x13, 0xBD}}
 
 var (
 	advapi32 = syscall.NewLazyDLL("advapi32.dll")
@@ -189,6 +196,7 @@ var (
 	procCloseTrace                 = advapi32.NewProc("CloseTrace")
 	procTdhGetPropertySize         = tdh.NewProc("TdhGetPropertySize")
 	procTdhGetProperty             = tdh.NewProc("TdhGetProperty")
+	procTdhEnumProviderFieldInfo   = tdh.NewProc("TdhEnumerateProviderFieldInformation")
 	procNtQueryInformationProcess  = ntdll.NewProc("NtQueryInformationProcess")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 	procQueryDosDeviceW            = kernel32.NewProc("QueryDosDeviceW")
@@ -196,6 +204,9 @@ var (
 
 // DefaultSessionName is the name of the private real-time trace session.
 const DefaultSessionName = "RegWatch Process Events"
+
+// DefaultRegistrySessionName is the name of the registry trace session.
+const DefaultRegistrySessionName = "RegWatch Registry Events"
 
 // KernelProcess consumes Microsoft-Windows-Kernel-Process in a private
 // real-time session (StartTrace/EnableTraceEx2/OpenTrace/ProcessTrace).
@@ -209,23 +220,31 @@ type KernelProcess struct {
 	Ready func()
 }
 
+// KernelRegistry consumes Microsoft-Windows-Kernel-Registry (create, open,
+// delete key, set and delete value) in its own real-time session. It runs
+// only while a session is monitored: the provider reports every registry
+// write on the system.
+type KernelRegistry struct {
+	// SessionName defaults to DefaultRegistrySessionName.
+	SessionName string
+	// Ready is called once events are being delivered.
+	Ready func()
+	// Stopped receives the session statistics when Run ends.
+	Stopped func(RegistryStats)
+}
+
 // The callback is created once: Windows limits the number of callbacks a
-// process can create, and each Run finds its consumer by UserContext.
+// process can create, and each Run finds its handler by UserContext.
 var (
 	callbackOnce sync.Once
 	callbackPtr  uintptr
-	consumers    sync.Map // uintptr -> *consumer
+	consumers    sync.Map // uintptr -> func(*eventRecord)
 	consumerSeq  atomic.Uintptr
 )
 
-type consumer struct {
-	emit    func(Event)
-	devices map[string]string
-}
-
 func eventRecordCallback(rec *eventRecord) uintptr {
-	if c, ok := consumers.Load(rec.UserContext); ok {
-		c.(*consumer).handle(rec)
+	if h, ok := consumers.Load(rec.UserContext); ok {
+		h.(func(*eventRecord))(rec)
 	}
 	return 0
 }
@@ -233,30 +252,86 @@ func eventRecordCallback(rec *eventRecord) uintptr {
 // Run implements Source. It blocks until ctx is cancelled (returns nil) or
 // the trace fails.
 func (k KernelProcess) Run(ctx context.Context, emit func(Event)) error {
-	callbackOnce.Do(func() { callbackPtr = syscall.NewCallback(eventRecordCallback) })
 	name := k.SessionName
 	if name == "" {
 		name = DefaultSessionName
 	}
+	devices := dosDevices()
+	handle := func(rec *eventRecord) { handleProcess(rec, devices, emit) }
+	_, err := runTrace(ctx, name, provider{kernelProcessGUID, traceLevelInformation, keywordProcess}, k.Ready, handle)
+	return err
+}
+
+// Run implements RegistrySource. It blocks until ctx is cancelled (returns
+// nil) or the trace fails.
+func (k KernelRegistry) Run(ctx context.Context, emit func(RegEvent)) error {
+	name := k.SessionName
+	if name == "" {
+		name = DefaultRegistrySessionName
+	}
+	var events atomic.Uint64
+	handle := func(rec *eventRecord) {
+		h := &rec.EventHeader
+		if h.ProviderID != kernelRegistryGUID {
+			return
+		}
+		events.Add(1)
+		e, ok := decodeRegistry(h.EventDescriptor.ID, h.ProcessID, fromFiletime(h.TimeStamp),
+			func(name string) ([]byte, bool) { return property(rec, name) })
+		if !ok {
+			return
+		}
+		if e.Time.IsZero() {
+			e.Time = time.Now().UTC()
+		}
+		emit(e)
+	}
+	st, err := runTrace(ctx, name, provider{kernelRegistryGUID, traceLevelVerbose, KeywordsRegistry}, k.Ready, handle)
+	st.Events = events.Load()
+	if k.Stopped != nil {
+		k.Stopped(st)
+	}
+	return err
+}
+
+type provider struct {
+	guid     syscall.GUID
+	level    uintptr
+	keywords uint64
+}
+
+// runTrace starts a private real-time session for one provider and feeds
+// its events to handle until ctx ends (nil) or the trace fails. The returned
+// statistics come from stopping the session.
+func runTrace(ctx context.Context, name string, p provider, ready func(), handle func(*eventRecord)) (RegistryStats, error) {
+	callbackOnce.Do(func() { callbackPtr = syscall.NewCallback(eventRecordCallback) })
+	var st RegistryStats
 	name16, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
-		return err
+		return st, err
 	}
 
 	session, err := startSession(name)
 	if err != nil {
-		return err
+		return st, err
 	}
-	defer stopSession(name)
+	stopped := false
+	stop := func() {
+		if !stopped {
+			stopped = true
+			st = stopSession(name)
+		}
+	}
+	defer stop()
 
-	r, _, _ := procEnableTraceEx2.Call(uintptr(session), uintptr(unsafe.Pointer(&kernelProcessGUID)),
-		eventControlCodeEnable, traceLevelInformation, keywordProcess, 0, 0, 0)
+	r, _, _ := procEnableTraceEx2.Call(uintptr(session), uintptr(unsafe.Pointer(&p.guid)),
+		eventControlCodeEnable, p.level, uintptr(p.keywords), 0, 0, 0)
 	if r != 0 {
-		return fmt.Errorf("etw: EnableTraceEx2: %w", syscall.Errno(r))
+		return st, fmt.Errorf("etw: EnableTraceEx2: %w", syscall.Errno(r))
 	}
 
 	id := consumerSeq.Add(1)
-	consumers.Store(id, &consumer{emit: emit, devices: dosDevices()})
+	consumers.Store(id, handle)
 	defer consumers.Delete(id)
 
 	logfile := eventTraceLogfile{
@@ -267,34 +342,35 @@ func (k KernelProcess) Run(ctx context.Context, emit func(Event)) error {
 	}
 	h, _, err := procOpenTraceW.Call(uintptr(unsafe.Pointer(&logfile)))
 	if uint64(h) == invalidProcessTraceHandle {
-		return fmt.Errorf("etw: OpenTrace: %w", err)
+		return st, fmt.Errorf("etw: OpenTrace: %w", err)
 	}
-	handle := uint64(h)
+	th := uint64(h)
 	done := make(chan error, 1)
 	go func() {
-		r, _, _ := procProcessTrace.Call(uintptr(unsafe.Pointer(&handle)), 1, 0, 0)
+		r, _, _ := procProcessTrace.Call(uintptr(unsafe.Pointer(&th)), 1, 0, 0)
 		if r != 0 && r != errorCancelled {
 			done <- fmt.Errorf("etw: ProcessTrace: %w", syscall.Errno(r))
 			return
 		}
 		done <- errors.New("etw: trace session ended")
 	}()
-	if k.Ready != nil {
-		k.Ready()
+	if ready != nil {
+		ready()
 	}
 
 	select {
 	case err := <-done:
-		procCloseTrace.Call(uintptr(handle))
-		return err
+		procCloseTrace.Call(uintptr(th))
+		return st, err
 	case <-ctx.Done():
-		procCloseTrace.Call(uintptr(handle))
-		stopSession(name)
+		// Stopping the session first flushes the last buffers to us.
+		stop()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
 		}
-		return nil
+		procCloseTrace.Call(uintptr(th))
+		return st, nil
 	}
 }
 
@@ -348,26 +424,31 @@ func startSession(name string) (uint64, error) {
 	}
 }
 
-func stopSession(name string) {
+// stopSession stops a session by name and returns its loss counters.
+func stopSession(name string) RegistryStats {
 	name16, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
-		return
+		return RegistryStats{}
 	}
 	p := newProperties(name)
-	procControlTraceW.Call(0, uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(p)), eventTraceControlStop)
+	r, _, _ := procControlTraceW.Call(0, uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(p)), eventTraceControlStop)
+	if r != 0 {
+		return RegistryStats{}
+	}
+	return RegistryStats{EventsLost: p.EventsLost, BuffersLost: p.RealTimeBuffersLost}
 }
 
 // Property names for TdhGetProperty, kept alive for the life of the process.
 var propNames = map[string]*uint16{}
 
 func init() {
-	for _, n := range []string{"ProcessID", "ParentProcessID", "ImageName"} {
+	for _, n := range append([]string{"ProcessID", "ParentProcessID", "ImageName"}, regPropNames...) {
 		p, _ := syscall.UTF16PtrFromString(n)
 		propNames[n] = p
 	}
 }
 
-func (c *consumer) handle(rec *eventRecord) {
+func handleProcess(rec *eventRecord, devices map[string]string, emit func(Event)) {
 	h := &rec.EventHeader
 	if h.ProviderID != kernelProcessGUID {
 		return
@@ -383,14 +464,14 @@ func (c *consumer) handle(rec *eventRecord) {
 	if e.Kind == ProcessStart {
 		image, cmd := processInfo(e.PID)
 		if image == "" {
-			image = DOSPath(e.Image, c.devices)
+			image = DOSPath(e.Image, devices)
 		}
 		e.Image, e.CommandLine = image, cmd
 	}
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
-	c.emit(e)
+	emit(e)
 }
 
 func property(rec *eventRecord, name string) ([]byte, bool) {
@@ -472,4 +553,24 @@ func dosDevices() map[string]string {
 		m[`\SystemRoot`] = root
 	}
 	return m
+}
+
+// providerKeywords lists the keyword table of an installed provider's
+// manifest (TdhEnumerateProviderFieldInformation).
+func providerKeywords(guid syscall.GUID) ([]FieldInfo, error) {
+	size := uint32(4096)
+	for range 3 {
+		buf := make([]uint64, (size+7)/8)
+		r, _, _ := procTdhEnumProviderFieldInfo.Call(uintptr(unsafe.Pointer(&guid)), eventKeywordInformation,
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+		switch r {
+		case 0:
+			return parseFieldInfo(unsafe.Slice((*byte)(unsafe.Pointer(&buf[0])), len(buf)*8)), nil
+		case errorInsufficientBuf:
+			continue
+		default:
+			return nil, fmt.Errorf("etw: TdhEnumerateProviderFieldInformation: %w", syscall.Errno(r))
+		}
+	}
+	return nil, errors.New("etw: keyword table keeps growing")
 }

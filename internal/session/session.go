@@ -21,6 +21,7 @@ import (
 	"github.com/r4d1um/regwatch/internal/hivediff"
 	"github.com/r4d1um/regwatch/internal/noise"
 	"github.com/r4d1um/regwatch/internal/proc"
+	"github.com/r4d1um/regwatch/internal/reglog"
 	"github.com/r4d1um/regwatch/internal/report"
 	"github.com/r4d1um/regwatch/internal/snapshot"
 )
@@ -35,6 +36,18 @@ type Deps struct {
 	ReportDir string // reports go to ReportDir/<session id>/
 	WorkDir   string // raw hive snapshots
 	KeepHives bool   // keep the snapshot files after the report is written
+	// RegistryLog turns on the optional registry event log, which says
+	// which process wrote each change. StartRegistryLog starts one for a
+	// session; nil means the platform has none.
+	RegistryLog      bool
+	StartRegistryLog func() (RegistryLog, error)
+}
+
+// RegistryLog is a running registry event log (*reglog.Log on Windows).
+type RegistryLog interface {
+	Watch(pid uint32, from time.Time)
+	Unwatch(pid uint32, to time.Time)
+	Finish() (reglog.Result, error)
 }
 
 // Runner reacts to process events.
@@ -46,6 +59,7 @@ type Runner struct {
 	targets []snapshot.Target
 	beginOK bool
 	notes   []string
+	rl      RegistryLog
 }
 
 // New creates a runner.
@@ -62,6 +76,9 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 	if !d.Begin {
 		if d.Joined {
 			r.deps.Log("session %s: pid %d (%s) joined: %s", r.tracker.Active().ID, p.PID, p.Image, d.Reason)
+			if r.rl != nil {
+				r.rl.Watch(p.PID, at)
+			}
 		}
 		return
 	}
@@ -75,6 +92,10 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 		// before the snapshot will be missing; the report says so.
 		r.notes = append(r.notes, "could not suspend the installer; changes made before the first snapshot may be missing: "+err.Error())
 	}
+	// The log starts while the installer is suspended, so it sees the
+	// installer's first key handles; earlier events of the installer are
+	// replayed from the log's ring.
+	r.startLog(s.ID, p.PID, at)
 	users, err := r.deps.Users()
 	if err != nil {
 		r.notes = append(r.notes, "could not list user hives: "+err.Error())
@@ -89,6 +110,7 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 	if err != nil {
 		r.deps.Log("session %s: first snapshot failed: %v", s.ID, err)
 		r.tracker.Abort(at, "first snapshot failed")
+		_, _ = r.stopLog()
 		return
 	}
 	r.notes = append(r.notes, r.before.Warnings...)
@@ -99,7 +121,42 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 func (r *Runner) Active() *detect.Session { return r.tracker.Active() }
 
 // ProcessStopped handles an exit event.
-func (r *Runner) ProcessStopped(pid uint32, at time.Time) { r.tracker.Stop(pid, at) }
+func (r *Runner) ProcessStopped(pid uint32, at time.Time) {
+	r.tracker.Stop(pid, at)
+	if r.rl != nil {
+		r.rl.Unwatch(pid, at)
+	}
+}
+
+func (r *Runner) startLog(id string, pid uint32, at time.Time) {
+	r.rl = nil
+	if !r.deps.RegistryLog {
+		return
+	}
+	if r.deps.StartRegistryLog == nil {
+		r.notes = append(r.notes, "the registry event log is not available on this platform; no writers listed")
+		return
+	}
+	rl, err := r.deps.StartRegistryLog()
+	if err != nil {
+		r.deps.Log("session %s: registry log not started: %v", id, err)
+		r.notes = append(r.notes, "the registry event log could not start, no writers listed: "+err.Error())
+		return
+	}
+	rl.Watch(pid, at)
+	r.rl = rl
+	r.deps.Log("session %s: registry log started", id)
+}
+
+// stopLog ends the registry log; the result is nil when none ran.
+func (r *Runner) stopLog() (*reglog.Result, error) {
+	if r.rl == nil {
+		return nil, nil
+	}
+	res, err := r.rl.Finish()
+	r.rl = nil
+	return &res, err
+}
 
 // Tick ends a finished session and writes its report. It returns the report
 // directory when one was written.
@@ -122,6 +179,7 @@ func (r *Runner) Stop(ctx context.Context, now time.Time, note string) (string, 
 
 func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) {
 	if !r.beginOK || r.before == nil {
+		_, _ = r.stopLog()
 		return "", nil
 	}
 	r.beginOK = false
@@ -130,6 +188,9 @@ func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) 
 	r.deps.Log("session %s: ends (%s), taking second snapshot", s.ID, s.EndNote)
 
 	after, err := snapshot.Take(ctx, r.deps.Saver, filepath.Join(r.deps.WorkDir, s.ID, "after"), r.targets)
+	// The log runs until the second snapshot is complete, so late writes
+	// are attributed too.
+	logRes, logErr := r.stopLog()
 	if err != nil {
 		return "", fmt.Errorf("session %s: second snapshot: %w", s.ID, err)
 	}
@@ -175,6 +236,16 @@ func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) 
 	rep := report.New(r.deps.Version, report.Session{
 		ID: s.ID, Rule: s.Rule, Started: s.Started.UTC(), Ended: s.Ended.UTC(), Processes: members(s),
 	}, hives, kept, filtered)
+	if logRes != nil {
+		reglog.Attribute(rep, *logRes)
+		if logErr != nil {
+			notes = append(notes, "the registry event log failed during the session, writers may be missing: "+logErr.Error())
+		}
+		if l := rep.RegistryLog; l.EventsLost > 0 || l.BuffersLost > 0 {
+			notes = append(notes, fmt.Sprintf("the registry event log lost %d events and %d buffers; some changes may have no writer listed",
+				l.EventsLost, l.BuffersLost))
+		}
+	}
 	rep.Warnings = append(dedupe(notes), "session ended: "+s.EndNote)
 
 	dir := filepath.Join(r.deps.ReportDir, s.ID)

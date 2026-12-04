@@ -31,6 +31,13 @@ that reverts them.
    filtered by editable rules but still listed separately in the report.
 6. **Report** – `report.html` (self-contained, no external resources),
    `report.json` (versioned schema, fields are only ever added) and `undo.reg`.
+7. **Who wrote it (optional)** – with the registry event log turned on,
+   ETW (`Microsoft-Windows-Kernel-Registry`) records the writes of the
+   session's processes while the session runs, and the report names the
+   process next to each change (`by msiexec.exe (5040)`). It is a hint on
+   top of the snapshots, which stay the source of truth. Off by default,
+   because the provider reports every registry write on the system while
+   a session runs.
 
 No kernel driver is involved: nothing to sign, no risk of a blue screen.
 
@@ -62,7 +69,8 @@ The service serves a local page on <http://127.0.0.1:8765/>:
   the JSON or download the undo file.
 - **Sessions & retention** – end mode (whole process tree or only the
   matched installer), grace period, maximum session length, how many days
-  reports are kept, whether raw snapshots are kept.
+  reports are kept, whether raw snapshots are kept, whether the registry
+  event log names the writing process of each change.
 - **Detection rules** and **Noise rules** – add, edit, reorder, disable.
 - **Log** – the last 500 log lines.
 
@@ -103,6 +111,19 @@ only:
 | `-max-duration 1h` | end a session that never finishes |
 | `-once` | exit after the first report |
 | `-keep-hives` | keep the raw snapshot files under `DIR\work` |
+| `-registry-log` | log registry events and name the writing process of each change |
+
+### Which process wrote a change
+
+With the registry event log on, every change gets a `writers` list in
+`report.json` (PID, image, number of writes) and a "by ..." line in
+`report.html`; a `registry_log` section counts the events and lists writes
+that left no change (a value rewritten with the same data, a key created and
+deleted again). A writer marked `~` (`"partial": true`) was matched by the end
+of the key path only: the process opened the parent key before the log
+started, so the start of the path is unknown.
+
+![Report with writers (sample data)](docs/screenshots/report-writers-light.png)
 
 ## Comparing snapshots by hand
 

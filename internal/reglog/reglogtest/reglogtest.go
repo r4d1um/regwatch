@@ -124,6 +124,9 @@ func InstallScenario(t0 time.Time) []etw.RegEvent {
 	st := s.Open(at(1.8), PIDSetup, wi, `Settings`, true)
 	s.Set(at(1.8), PIDSetup, st, "FirstRun")
 	s.Set(at(1.8), PIDSetup, st, "Language")
+	uenv := s.Open(at(1.85), PIDSetup, hkcu, `Environment`, false)
+	s.Set(at(1.85), PIDSetup, uenv, "Path")
+	s.DeleteValue(at(1.86), PIDSetup, uenv, "WIDGET_BETA_HOME")
 	s.Set(at(1.9), PIDSetup, st, "Cache") // written and deleted again: no change
 	s.DeleteValue(at(1.95), PIDSetup, st, "Cache")
 
@@ -152,6 +155,10 @@ func InstallScenario(t0 time.Time) []etw.RegEvent {
 	for _, v := range []string{"ImagePath", "Start", "Type", "ObjectName", "DisplayName"} {
 		s.Set(at(23.1), PIDMsiServer, svc, v)
 	}
+
+	env := s.Open(at(24), PIDMsiServer, 0, `\REGISTRY\MACHINE\SYSTEM\ControlSet001\Control\Session Manager\Environment`, false)
+	s.Set(at(24.1), PIDMsiServer, env, "Path")
+	s.Set(at(24.2), PIDMsiServer, env, "CONTOSO_HOME")
 
 	// Outside the session: noise and a write after the PID was reused.
 	rng := s.Open(at(30), PIDOther, 0, `\REGISTRY\MACHINE\SOFTWARE\Microsoft\Cryptography\RNG`, false)

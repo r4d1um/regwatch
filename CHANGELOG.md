@@ -6,6 +6,15 @@ to main then creates the tag and the GitHub release.
 
 ## Unreleased
 
+- Environment variables: the report has a new "Environment variables"
+  section (and `environment` in `report.json`, schema 1, field added)
+  listing the machine and user variables the session added, changed or
+  deleted. For list variables like `Path` it shows only the entries that
+  were added or removed, and flags a changed order. The registry log names
+  the process that set them. `undo.reg` says that it restores variables and
+  that running programs need a restart or a new sign-in to see them;
+  `regwatch diff` prints one `env` line per variable.
+
 ## 0.2.0 - 2026-12-04
 
 - Folders: optional folder event log (setting `folders.log` on the Folders

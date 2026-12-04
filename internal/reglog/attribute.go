@@ -72,6 +72,7 @@ func Attribute(r *report.Report, res Result) {
 		}
 	}
 	r.RegistryLog = log
+	r.Environment = report.EnvChanges(r.Changes) // picks up the writers
 }
 
 // indexKey groups writes and changes that can match: same operation, same

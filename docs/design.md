@@ -246,6 +246,20 @@ everything is tested on Linux with sample data.
   typographic ones included, are doubled in the quoted paths. Tested on
   PowerShell 5.1 and 7 in CI, and in the end-to-end tests on a real report.
 
+- **Environment variables from the snapshots.** Persistent variables live
+  in `HKLM\SYSTEM\ControlSet00n\Control\Session Manager\Environment` and
+  `HKU\<SID>\Environment`, which are in the saved hives already, so no
+  extra watcher: `report.EnvChanges` reads the kept changes of those keys
+  as variables (`environment` in report.json, schema 1, field added). They
+  stay in `changes` too; the snapshots are the truth and the undo comes
+  from there. List variables (`PATH`, `PATHEXT`, `PSModulePath`, ... or any
+  value with `;`) are compared entry by entry, case-insensitively and
+  ignoring empty entries and a trailing `\`, because an installer that
+  appends one folder to a 2 KB `Path` should not show as one unreadable
+  changed value. Order changes are flagged, since `PATH` order decides
+  which program runs. `Volatile Environment` is not saved by `reg save`
+  and per-process variables are never persistent, so neither is tracked.
+
 ## Next steps
 
 1. Code signing for the release binaries.

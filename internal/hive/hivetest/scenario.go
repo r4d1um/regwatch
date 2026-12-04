@@ -76,6 +76,10 @@ func InstallScenario() []HivePair {
 	// ---------- SYSTEM ----------
 	sys := K("ROOT",
 		K("ControlSet001",
+			K("Control", K("Session Manager", K("Environment",
+				ExpandSZ("Path", `%SystemRoot%\system32;%SystemRoot%;%SystemRoot%\System32\Wbem;C:\Program Files\Git\cmd`),
+				ExpandSZ("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.MSC"),
+				SZ("OS", "Windows_NT")))),
 			K("Services",
 				K("bam", K("State", K("UserSettings", K(SampleSID, Binary(`\Device\HarddiskVolume3\Windows\explorer.exe`, []byte{1, 0, 0, 0, 0, 0, 0, 0}))))),
 				K("Tcpip", K("Parameters", K("Interfaces", K("{aaaaaaaa-1111-2222-3333-444444444444}",
@@ -94,10 +98,17 @@ func InstallScenario() []HivePair {
 		Binary(`\Device\HarddiskVolume3\Users\ops\Downloads\WidgetSetup.exe`, []byte{2, 0, 0, 0, 0, 0, 0, 0}))
 	sysAfter.Find(`ControlSet001\Services\Tcpip\Parameters\Interfaces\{aaaaaaaa-1111-2222-3333-444444444444}`).SetValue(
 		DWORD("LeaseObtainedTime", 1777000090))
+	env := sysAfter.Find(`ControlSet001\Control\Session Manager\Environment`)
+	env.SetValue(ExpandSZ("Path", `%SystemRoot%\system32;%SystemRoot%;%SystemRoot%\System32\Wbem;C:\Program Files\Git\cmd;C:\Program Files\Contoso\Widget\bin`))
+	env.SetValue(SZ("CONTOSO_HOME", `C:\Program Files\Contoso\Widget`))
 	stamp(sysAfter, t1)
 
 	// ---------- user hive ----------
 	usr := K("ROOT",
+		K("Environment",
+			ExpandSZ("Path", `%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;`),
+			ExpandSZ("TEMP", `%USERPROFILE%\AppData\Local\Temp`),
+			SZ("WIDGET_BETA_HOME", `C:\Program Files\Contoso\WidgetBeta`)),
 		K("Software",
 			K("Microsoft", K("Windows", K("CurrentVersion", K("Explorer", K("UserAssist",
 				K("{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}", K("Count", Binary("HRZR_PGYFRFFVBA", make([]byte, 16)))))))))),
@@ -107,6 +118,9 @@ func InstallScenario() []HivePair {
 		Binary("HRZR_PGYFRFFVBA", append([]byte{1}, make([]byte, 15)...)))
 	usrAfter.Find("Software").Subkeys = append(usrAfter.Find("Software").Subkeys,
 		K("Contoso", K("Widget", K("Settings", DWORD("FirstRun", 1), SZ("Language", "en-US")))))
+	uenv := usrAfter.Find("Environment")
+	uenv.SetValue(ExpandSZ("Path", `%LOCALAPPDATA%\Contoso\Widget\cli;%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;`))
+	uenv.DeleteValue("WIDGET_BETA_HOME")
 	stamp(usrAfter, t1)
 
 	return []HivePair{

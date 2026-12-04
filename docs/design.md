@@ -130,7 +130,10 @@ everything is tested on Linux with sample data.
   reused address is overwritten by the next open). Handles opened before
   the log started (e.g. a test process's `HKCU` handle) give only the
   trailing part of the path; such writes match changes whose key ends with
-  it and are marked partial. `\REGISTRY\USER\<sid>\Software\Classes` is
+  it and are marked partial. On the CI runner the fake installer's
+  `HKLM` writes were all partial (its `HKLM` handle is opened while the
+  process starts) and its `HKU` writes were full paths; all 12 test
+  writes were still attributed. `\REGISTRY\USER\<sid>\Software\Classes` is
   mapped to the `<sid>_Classes` hive the snapshot sees.
 - **Late joins.** A child's registry events can arrive before its start
   event reaches the tracker (two ETW sessions). Events of processes that

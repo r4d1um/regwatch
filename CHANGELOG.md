@@ -8,6 +8,10 @@ to main then creates the tag and the GitHub release.
 
 - HTML report: change rows stack on phones (below 600 px) instead of
   squeezing the value columns; empty string values show as "(empty)".
+- HTML report: the registry event log, "Writes without a listed change",
+  Processes and Compared hives tables also stack on phones, so nothing
+  scrolls sideways at 390 px. Fixes the phone view hiding the Key column of
+  unmatched writes; the command line of processes is now shown there too.
 
 ## 0.1.0
 

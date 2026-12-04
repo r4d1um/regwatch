@@ -4,7 +4,9 @@ package folders
 
 import (
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/r4d1um/regwatch/internal/glob"
 )
@@ -76,4 +78,22 @@ func (f *Filter) Match(p string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Setup is a validated folder configuration for a session.
+type Setup struct {
+	Config Config
+	Filter *Filter
+	Limit  time.Duration // longest time one listing may take
+}
+
+// SampleWindowsEnv sets SystemDrive and SystemRoot when they are missing
+// (demos and tests on other systems), so the default roots expand like on
+// Windows.
+func SampleWindowsEnv() {
+	for k, v := range map[string]string{"SystemDrive": "C:", "SystemRoot": `C:\Windows`} {
+		if os.Getenv(k) == "" {
+			_ = os.Setenv(k, v)
+		}
+	}
 }

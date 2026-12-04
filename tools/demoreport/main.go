@@ -15,18 +15,23 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/detect"
+	"github.com/r4d1um/regwatch/internal/folders"
+	"github.com/r4d1um/regwatch/internal/folders/folderstest"
 	"github.com/r4d1um/regwatch/internal/hive/hivetest"
 	"github.com/r4d1um/regwatch/internal/noise"
 	"github.com/r4d1um/regwatch/internal/proc"
 	"github.com/r4d1um/regwatch/internal/reglog"
 	"github.com/r4d1um/regwatch/internal/reglog/reglogtest"
 	"github.com/r4d1um/regwatch/internal/session"
+	"github.com/r4d1um/regwatch/internal/settings"
 )
 
 func main() {
 	out := flag.String("out", "demo-report", "report directory")
 	regLog := flag.Bool("registry-log", true, "include the sample registry event log (writers per change)")
+	withFolders := flag.Bool("folders", true, "include the sample folder listing (new and deleted folders, cleanup.ps1)")
 	flag.Parse()
+	folders.SampleWindowsEnv()
 	t0 := time.Date(2026, 5, 4, 9, 0, 0, 0, time.UTC)
 	work, err := os.MkdirTemp("", "regwatch-demo-")
 	if err != nil {
@@ -36,6 +41,14 @@ func main() {
 
 	m, _ := detect.NewMatcher(detect.DefaultRules())
 	f, _ := noise.New(noise.Defaults())
+	var fs *folders.Setup
+	if *withFolders {
+		c, err := settings.Defaults().Compile()
+		if err != nil {
+			fail(err)
+		}
+		fs = c.Folders
+	}
 	r := session.New(session.Deps{
 		Suspend:   func(uint32) (proc.ResumeFunc, error) { return func() error { return nil }, nil },
 		Saver:     hivetest.NewScenarioSaver(hivetest.InstallScenario()),
@@ -49,6 +62,9 @@ func main() {
 		StartRegistryLog: func() (session.RegistryLog, error) {
 			return reglog.Start(reglogtest.Source{Events: reglogtest.InstallScenario(t0)}.New(), time.Second)
 		},
+		// Sample file system before and after the install (see folderstest).
+		FolderSetup: fs,
+		Folders:     folderstest.InstallScenario().Lister,
 	}, detect.NewTracker(m, detect.Config{Grace: 15 * time.Second, MaxDuration: time.Hour, EndWhen: detect.EndTree}), f)
 
 	ctx := context.Background()

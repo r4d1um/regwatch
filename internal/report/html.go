@@ -73,11 +73,10 @@ var funcs = template.FuncMap{
 	"flabel": func(k string) string {
 		return map[string]string{FolderAdded: "folder added", FolderDeleted: "folder deleted"}[k]
 	},
-	"size": humanSize,
-	"num":  thousands,
-	"secs": func(s float64) string {
-		return (time.Duration(s * float64(time.Second))).Round(100 * time.Millisecond).String()
-	},
+	"size":   humanSize,
+	"num":    thousands,
+	"secs":   secs,
+	"denied": deniedList,
 	"added": func(fs []FolderChange) (n int) {
 		for _, f := range fs {
 			if f.Kind == FolderAdded {
@@ -141,7 +140,7 @@ table.chg td.o+td.w{margin-top:4px}
 table.stack,table.stack tbody{display:block}table.stack tr.hd{display:none}
 table.stack tr{display:block;padding:8px 12px;border-top:1px solid var(--line)}table.stack tr.hd+tr{border-top:0}
 table.stack td{display:block;border:0;padding:2px 0;min-width:0}table.stack td.s{display:inline-block;margin-right:18px}
-table.stack td.none{display:none}table.stats tr{display:grid;grid-template-columns:1fr 1fr;column-gap:12px}table.stats td.s{margin:0}
+table.stack td.none{display:none}table.stack td.r{text-align:left}table.stats tr{display:grid;grid-template-columns:1fr 1fr;column-gap:12px}table.stats td.s{margin:0}
 table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:system-ui,sans-serif;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}}
 </style>
 </head>
@@ -179,7 +178,7 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 {{if .Changes}}{{template "folders" .Changes}}{{else}}<p class="muted">No new or deleted folders outside the noise filter.</p>{{end}}
 {{with .Noise}}<details><summary>Filtered as noise ({{len .}})</summary>{{template "folders" .}}</details>{{end}}
 {{if or .Before.Denied .After.Denied}}<details><summary>Folders that could not be read ({{.Before.Denied}} before, {{.After.Denied}} after; not compared)</summary>
-<div class="panel"><table class="stack"><tr class="hd"><th>Folder</th></tr>{{range .Before.DeniedSample}}<tr><td><code>{{.}}</code></td></tr>{{end}}{{range .After.DeniedSample}}<tr><td><code>{{.}}</code> <span class="muted">(after)</span></td></tr>{{end}}</table></div></details>{{end}}
+<div class="panel"><table class="stack"><tr class="hd"><th>Folder</th><th>Listing</th></tr>{{range denied .Before.DeniedSample .After.DeniedSample}}<tr><td><code>{{.Path}}</code></td><td class="s muted">{{.When}}</td></tr>{{end}}</table></div></details>{{end}}
 {{end}}
 <h2>Compared hives</h2>
 <div class="panel"><table class="stack"><tr class="hd"><th>Mount</th><th>Before</th><th>After</th></tr>
@@ -195,7 +194,7 @@ table.stack td[data-l]::before{content:attr(data-l);display:block;font-family:sy
 <td class="v o{{if not .Old}} none{{end}}" data-l="Old">{{with .Old}}{{template "data" .}}{{end}}</td><td class="v w{{if not .New}} none{{end}}" data-l="New">{{with .New}}{{template "data" .}}{{end}}</td></tr>{{end}}
 </table>{{end}}</div>{{end}}{{end}}
 {{define "folders"}}<div class="panel"><table class="stack fold"><tr class="hd"><th></th><th>Folder</th><th class="r">Files</th><th class="r">Subfolders</th><th class="r">Size</th></tr>
-{{range .}}<tr><td class="s k"><span class="tag {{.Kind}}">{{flabel .Kind}}</span>{{if .Noise}}<span class="muted">rule: {{.Noise}}</span>{{end}}</td><td><code>{{.Path}}</code></td>{{if eq .Kind "folder_added"}}<td class="s r" data-l="Files">{{num .Files}}</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r" data-l="Size">{{size .Bytes}}</td>{{else}}<td class="s r none">-</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r none">-</td>{{end}}</tr>{{end}}
+{{range .}}<tr><td class="s k"><span class="tag {{.Kind}}">{{flabel .Kind}}</span></td><td><code>{{.Path}}</code>{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}</td>{{if eq .Kind "folder_added"}}<td class="s r" data-l="Files">{{num .Files}}</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r" data-l="Size">{{size .Bytes}}</td>{{else}}<td class="s r none">-</td><td class="s r" data-l="Subfolders">{{num .Dirs}}</td><td class="s r none">-</td>{{end}}</tr>{{end}}
 </table></div>{{end}}
 {{define "data"}}{{if .Display}}{{.Display}}{{else}}<span class="muted">(empty)</span>{{end}}{{end}}
 {{define "writers"}}{{with .}}<span class="by">by {{range $i, $w := .}}{{if $i}}, {{end}}{{if $w.Partial}}<i title="matched by the end of the key path only">~</i>{{end}}<b title="{{$w.Image}}">{{writer $w}}</b>{{end}}</span>{{end}}{{end}}`))
@@ -230,4 +229,33 @@ func thousands(n int) string {
 		return "-" + s
 	}
 	return s
+}
+
+// secs formats a listing time: milliseconds below a second.
+func secs(s float64) string {
+	d := time.Duration(s * float64(time.Second))
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	return d.Round(100 * time.Millisecond).String()
+}
+
+type deniedFolder struct{ Path, When string }
+
+// deniedList merges the unreadable folders of both listings, in order.
+func deniedList(before, after []string) []deniedFolder {
+	var out []deniedFolder
+	idx := map[string]int{}
+	for _, p := range before {
+		idx[strings.ToUpper(p)] = len(out)
+		out = append(out, deniedFolder{p, "before"})
+	}
+	for _, p := range after {
+		if i, ok := idx[strings.ToUpper(p)]; ok {
+			out[i].When = "before and after"
+			continue
+		}
+		out = append(out, deniedFolder{p, "after"})
+	}
+	return out
 }

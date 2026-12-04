@@ -9,6 +9,7 @@ package watch
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -190,12 +191,12 @@ func (l *loop) apply() error {
 		return nil
 	}
 	d := l.o.Deps
-	d.KeepHives, d.RegistryLog = s.KeepHives, s.RegistryLog
+	d.KeepHives, d.RegistryLog, d.FolderSetup = s.KeepHives, s.RegistryLog, c.Folders
 	l.runner = session.New(d, detect.NewTracker(c.Matcher, c.Config), c.Filter)
 	l.cur, l.pending = s, false
 	l.o.Stats.update(func(st *Status) { st.SettingsApplied++; st.SettingsPending = false })
-	l.o.Deps.Log("settings applied: %d detection rules, %d noise rules, grace %s, end when %s, max %s, keep reports %s, registry log %s",
-		len(s.Detection), len(s.Noise), c.Config.Grace, c.Config.EndWhen, c.Config.MaxDuration, retention(s), onOff(s.RegistryLog))
+	l.o.Deps.Log("settings applied: %d detection rules, %d noise rules, grace %s, end when %s, max %s, keep reports %s, registry log %s, folders %s",
+		len(s.Detection), len(s.Noise), c.Config.Grace, c.Config.EndWhen, c.Config.MaxDuration, retention(s), onOff(s.RegistryLog), folderInfo(c))
 	return nil
 }
 
@@ -291,4 +292,11 @@ func (l *loop) prune(now time.Time) {
 		l.o.Deps.Log("deleted %d reports older than %s", len(gone), retention(l.cur))
 		l.o.Stats.update(func(s *Status) { s.Pruned += int64(len(gone)) })
 	}
+}
+
+func folderInfo(c *settings.Compiled) string {
+	if c.Folders == nil {
+		return "off"
+	}
+	return fmt.Sprintf("%s (limit %s)", strings.Join(c.Folders.Config.Roots, "; "), c.Folders.Limit)
 }

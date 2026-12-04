@@ -292,6 +292,7 @@ var reportFiles = map[string]string{
 	"report.html": "text/html; charset=utf-8",
 	"report.json": "application/json; charset=utf-8",
 	"undo.reg":    "application/octet-stream",
+	"cleanup.ps1": "application/octet-stream",
 }
 
 func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
@@ -318,8 +319,11 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", ctype)
-	if file == "undo.reg" {
+	switch file {
+	case "undo.reg":
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="undo-%s.reg"`, id))
+	case "cleanup.ps1":
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="cleanup-%s.ps1"`, id))
 	}
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }

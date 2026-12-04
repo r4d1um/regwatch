@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/detect"
+	"github.com/r4d1um/regwatch/internal/folders"
+	"github.com/r4d1um/regwatch/internal/folders/folderstest"
 	"github.com/r4d1um/regwatch/internal/hive/hivetest"
 	"github.com/r4d1um/regwatch/internal/noise"
 	"github.com/r4d1um/regwatch/internal/proc"
@@ -296,5 +298,105 @@ func TestRegistryLogOffOrUnavailable(t *testing.T) {
 		if c.Writers != nil {
 			t.Fatalf("writers without a log: %+v", c)
 		}
+	}
+}
+
+func withFolders(t *testing.T, r *Runner, sc folderstest.Scenario, limit time.Duration) {
+	t.Helper()
+	f, err := folders.NewFilter(folders.Defaults(), func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.deps.FolderSetup = &folders.Setup{Config: folders.Config{Roots: []string{`C:\`}, Exclude: []string{`C:\Windows`}}, Filter: f, Limit: limit}
+	r.deps.Folders = sc.Lister
+}
+
+func runInstall(t *testing.T, r *Runner) string {
+	t.Helper()
+	ctx := context.Background()
+	r.ProcessStarted(ctx, detect.Process{PID: 100, PPID: 1, Image: `C:\Users\ops\Downloads\WidgetSetup.exe`}, t0)
+	r.ProcessStopped(100, t0.Add(30*time.Second))
+	dir, err := r.Tick(ctx, t0.Add(time.Minute))
+	if err != nil || dir == "" {
+		t.Fatalf("no report: %v", err)
+	}
+	return dir
+}
+
+func readReport(t *testing.T, dir string) report.Report {
+	t.Helper()
+	var rep report.Report
+	b, err := os.ReadFile(filepath.Join(dir, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+func TestSessionFolders(t *testing.T) {
+	fp := &fakeProc{}
+	r, _, work := newRunner(t, fp, false)
+	sc := folderstest.InstallScenario()
+	sc.Before.OnList = func(string) {
+		if fp.resumed != 0 {
+			t.Error("the installer was resumed before the first folder listing finished")
+		}
+	}
+	withFolders(t, r, sc, time.Minute)
+	dir := runInstall(t, r)
+	rep := readReport(t, dir)
+	if rep.Folders == nil {
+		t.Fatalf("no folders in the report; warnings %q", rep.Warnings)
+	}
+	if n := len(rep.CleanupFolders()); n != 7 || len(rep.Folders.Noise) != 3 {
+		t.Errorf("cleanup %d, noise %d", n, len(rep.Folders.Noise))
+	}
+	ps, err := os.ReadFile(filepath.Join(dir, "cleanup.ps1"))
+	if err != nil || !strings.Contains(string(ps), `C:\Program Files\Contoso\Widget`) {
+		t.Errorf("cleanup.ps1: %v", err)
+	}
+	if es, _ := os.ReadDir(work); len(es) != 0 {
+		t.Errorf("work dir not cleaned: %v", es)
+	}
+}
+
+func TestSessionFolderLimit(t *testing.T) {
+	r, _, _ := newRunner(t, &fakeProc{}, false)
+	sc := folderstest.InstallScenario()
+	sc.Before.OnList = func(string) { time.Sleep(20 * time.Millisecond) }
+	withFolders(t, r, sc, 50*time.Millisecond)
+	dir := runInstall(t, r)
+	rep := readReport(t, dir)
+	if rep.Folders != nil || len(rep.Changes) == 0 {
+		t.Errorf("folders %v, registry changes %d", rep.Folders, len(rep.Changes))
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "longer than the limit (50ms), so folders are not tracked") {
+		t.Errorf("warnings %q", rep.Warnings)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cleanup.ps1")); err == nil {
+		t.Error("cleanup.ps1 written without a listing")
+	}
+
+	// the second listing hits the limit: partial result, said so
+	r2, _, _ := newRunner(t, &fakeProc{}, false)
+	sc2 := folderstest.InstallScenario()
+	sc2.After.OnList = func(string) { time.Sleep(20 * time.Millisecond) }
+	withFolders(t, r2, sc2, 50*time.Millisecond)
+	rep2 := readReport(t, runInstall(t, r2))
+	if rep2.Folders == nil || !rep2.Folders.Incomplete || !strings.Contains(strings.Join(rep2.Warnings, "\n"), "second folder listing took longer") {
+		t.Errorf("incomplete second listing: %+v %q", rep2.Folders, rep2.Warnings)
+	}
+}
+
+func TestSessionFoldersUnavailable(t *testing.T) {
+	r, _, _ := newRunner(t, &fakeProc{}, false)
+	withFolders(t, r, folderstest.InstallScenario(), time.Minute)
+	r.deps.Folders = nil
+	rep := readReport(t, runInstall(t, r))
+	if rep.Folders != nil || !strings.Contains(strings.Join(rep.Warnings, "\n"), "folder listing is not available") {
+		t.Errorf("folders %v warnings %q", rep.Folders, rep.Warnings)
 	}
 }

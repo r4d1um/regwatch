@@ -83,9 +83,9 @@ func TestHTMLFolders(t *testing.T) {
 		`<td class="s k"><span class="tag folder_added">folder added</span></td><td><code>C:\Program Files\Contoso\Widget</code></td><td class="s r" data-l="Files">8</td><td class="s r" data-l="Subfolders">4</td><td class="s r" data-l="Size">12.0 MB</td>`,
 		`<span class="tag folder_deleted">folder deleted</span></td><td><code>C:\Users\ops\AppData\Local\Contoso\WidgetUpdater</code></td><td class="s r none">-</td><td class="s r" data-l="Subfolders">1</td>`,
 		`Filtered as noise (3)`,
-		`<span class="muted">rule: msi-rollback</span>`,
+		`<code>C:\Config.Msi</code><br><span class="muted">rule: msi-rollback</span>`,
 		`Folders that could not be read (1 before, 1 after; not compared)`,
-		`<code>C:\ProgramData\Locked</code>`,
+		`<tr><td><code>C:\ProgramData\Locked</code></td><td class="s muted">before and after</td></tr>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("HTML misses %q", want)
@@ -153,6 +153,11 @@ func TestCleanupScript(t *testing.T) {
 }
 
 func TestHumanNumbers(t *testing.T) {
+	for in, want := range map[float64]string{0.0004: "0s", 0.0123: "12ms", 41.26: "41.3s", 125: "2m5s"} {
+		if got := secs(in); got != want {
+			t.Errorf("secs(%v) = %q, want %q", in, got, want)
+		}
+	}
 	for n, want := range map[int64]string{0: "0 bytes", 1023: "1023 bytes", 1024: "1.0 KB", 12464128: "11.9 MB", 3 << 30: "3.0 GB"} {
 		if got := humanSize(n); got != want {
 			t.Errorf("humanSize(%d) = %q, want %q", n, got, want)

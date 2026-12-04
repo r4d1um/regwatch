@@ -9,6 +9,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/r4d1um/regwatch/internal/detect"
+	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/hive"
 	"github.com/r4d1um/regwatch/internal/hivediff"
 	"github.com/r4d1um/regwatch/internal/noise"
@@ -41,6 +43,11 @@ type Deps struct {
 	// session; nil means the platform has none.
 	RegistryLog      bool
 	StartRegistryLog func() (RegistryLog, error)
+	// FolderSetup turns on the folder listing (nil: off). Folders returns
+	// the lister for the first (after=false) and second listing; nil means
+	// the platform has none.
+	FolderSetup *folders.Setup
+	Folders     func(after bool) folders.Lister
 }
 
 // RegistryLog is a running registry event log (*reglog.Log on Windows).
@@ -60,6 +67,7 @@ type Runner struct {
 	beginOK bool
 	notes   []string
 	rl      RegistryLog
+	fl      *folders.Listing
 }
 
 // New creates a runner.
@@ -101,7 +109,12 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 		r.notes = append(r.notes, "could not list user hives: "+err.Error())
 	}
 	r.targets = snapshot.Targets(users)
+	// The folder listing runs next to the hive saves; the installer stays
+	// paused until both are done.
+	r.fl = nil
+	listed := r.listFolders(ctx, s.ID)
 	r.before, err = snapshot.Take(ctx, r.deps.Saver, filepath.Join(r.deps.WorkDir, s.ID, "before"), r.targets)
+	r.fl = listed()
 	if resume != nil {
 		if rerr := resume(); rerr != nil {
 			r.deps.Log("session %s: RESUME FAILED: %v", s.ID, rerr)
@@ -115,6 +128,55 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 	}
 	r.notes = append(r.notes, r.before.Warnings...)
 	r.beginOK = true
+}
+
+func (r *Runner) folderConfig() folders.Config {
+	cfg := r.deps.FolderSetup.Config
+	// never list RegWatch's own snapshots and reports
+	cfg.Exclude = append(append([]string(nil), cfg.Exclude...),
+		folders.FromNative(r.deps.WorkDir), folders.FromNative(r.deps.ReportDir))
+	return cfg
+}
+
+// listFolders starts the first folder listing; the returned function waits
+// for it and gives nil when it is off or failed (with a note saying why).
+func (r *Runner) listFolders(ctx context.Context, id string) func() *folders.Listing {
+	fs := r.deps.FolderSetup
+	if fs == nil {
+		return func() *folders.Listing { return nil }
+	}
+	if r.deps.Folders == nil {
+		r.notes = append(r.notes, "the folder listing is not available on this platform; folders not tracked")
+		return func() *folders.Listing { return nil }
+	}
+	done := make(chan struct{})
+	var fl *folders.Listing
+	var err error
+	go func() {
+		defer close(done)
+		lctx, cancel := context.WithTimeout(ctx, fs.Limit)
+		defer cancel()
+		fl, err = folders.Before(lctx, r.deps.Folders(false), r.folderConfig(), filepath.Join(r.deps.WorkDir, id, "folders-before.txt.gz"))
+	}()
+	return func() *folders.Listing {
+		<-done
+		switch {
+		case errors.Is(err, folders.ErrLimit):
+			r.deps.Log("session %s: folder listing took longer than %s, folders not tracked", id, fs.Limit)
+			r.notes = append(r.notes, fmt.Sprintf("listing the folders took longer than the limit (%s), so folders are not tracked in this session; raise the limit or list fewer folders in the settings", fs.Limit))
+			return nil
+		case err != nil:
+			r.deps.Log("session %s: folder listing failed: %v", id, err)
+			r.notes = append(r.notes, "the folder listing failed, folders are not tracked: "+err.Error())
+			return nil
+		}
+		r.deps.Log("session %s: listed %d folders in %s", id, fl.Stats.Dirs, fl.Stats.Took.Round(time.Millisecond))
+		if fl.Stats.Took > 5*time.Second {
+			r.notes = append(r.notes, fmt.Sprintf("the installer was paused for %s while %d folders were listed",
+				fl.Stats.Took.Round(time.Second), fl.Stats.Dirs))
+		}
+		return fl
+	}
 }
 
 // Active returns the running session or nil.
@@ -187,7 +249,27 @@ func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) 
 	r.before = nil
 	r.deps.Log("session %s: ends (%s), taking second snapshot", s.ID, s.EndNote)
 
+	fl := r.fl
+	r.fl = nil
+	type compared struct {
+		res folders.Result
+		err error
+	}
+	folderDone := make(chan compared, 1)
+	if fl != nil {
+		go func() {
+			lctx, cancel := context.WithTimeout(ctx, r.deps.FolderSetup.Limit)
+			defer cancel()
+			res, err := fl.Compare(lctx, r.deps.Folders(true))
+			folderDone <- compared{res, err}
+		}()
+	}
 	after, err := snapshot.Take(ctx, r.deps.Saver, filepath.Join(r.deps.WorkDir, s.ID, "after"), r.targets)
+	var fres *compared
+	if fl != nil {
+		c := <-folderDone
+		fres = &c
+	}
 	// The log runs until the second snapshot is complete, so late writes
 	// are attributed too.
 	logRes, logErr := r.stopLog()
@@ -246,6 +328,20 @@ func (r *Runner) finish(ctx context.Context, s *detect.Session) (string, error) 
 				l.EventsLost, l.BuffersLost))
 		}
 	}
+	if fres != nil {
+		switch {
+		case fres.err != nil:
+			notes = append(notes, "the second folder listing failed, folders not compared: "+fres.err.Error())
+		default:
+			fs := r.deps.FolderSetup
+			rep.Folders = report.NewFolders(fs.Config.Roots, fs.Config.Exclude, fres.res, fs.Filter)
+			if fres.res.Incomplete {
+				notes = append(notes, fmt.Sprintf("the second folder listing took longer than the limit (%s): new folders may be missing and deleted folders are not listed", fs.Limit))
+			}
+			r.deps.Log("session %s: %d new and %d deleted folders (%d filtered)", s.ID,
+				len(fres.res.Added), len(fres.res.Deleted), len(rep.Folders.Noise))
+		}
+	}
 	rep.Warnings = append(dedupe(notes), "session ended: "+s.EndNote)
 
 	dir := filepath.Join(r.deps.ReportDir, s.ID)
@@ -265,8 +361,9 @@ func members(s *detect.Session) []report.Process {
 	return out
 }
 
-// WriteReport writes report.json, report.html and undo.reg into dir, each
-// under a temporary name first and then renamed.
+// WriteReport writes report.json, report.html, undo.reg and, when folders
+// were listed, cleanup.ps1 into dir, each under a temporary name first and
+// then renamed.
 func WriteReport(r *report.Report, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -277,9 +374,13 @@ func WriteReport(r *report.Report, dir string) error {
 	}{
 		{"report.html", r.WriteHTML},
 		{"undo.reg", func(w io.Writer) error { _, err := w.Write(report.UndoFile(r.DiffChanges())); return err }},
+		{"cleanup.ps1", func(w io.Writer) error { _, err := w.Write(report.CleanupScript(r)); return err }},
 		{"report.json", r.WriteJSON}, // last: its presence marks a complete report
 	}
 	for _, f := range files {
+		if f.name == "cleanup.ps1" && r.Folders == nil {
+			continue
+		}
 		if err := writeAtomic(filepath.Join(dir, f.name), f.write); err != nil {
 			return err
 		}

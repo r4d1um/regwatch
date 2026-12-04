@@ -90,7 +90,7 @@ function setupTheme() {
 
 // ---- navigation -----------------------------------------------------------
 
-const pages = ['overview', 'reports', 'log', 'session', 'detection', 'noise'];
+const pages = ['overview', 'reports', 'log', 'session', 'detection', 'noise', 'folders'];
 function route() {
   let p = location.hash.slice(1);
   if (!pages.includes(p)) p = 'overview';
@@ -176,6 +176,9 @@ function chips(r) {
   if (s.values_added) c.push(el('span', { class: 'chip add', title: 'values added', text: '+' + s.values_added + ' values' }));
   if (s.values_changed) c.push(el('span', { class: 'chip chg', title: 'values changed', text: '~' + s.values_changed }));
   if (s.keys_deleted + s.values_deleted) c.push(el('span', { class: 'chip del', title: 'keys and values deleted', text: '−' + (s.keys_deleted + s.values_deleted) }));
+  const f = r.folders;
+  if (f && f.added) c.push(el('span', { class: 'chip add', title: 'new folders (cleanup.ps1 removes them)', text: '+' + f.added + (f.added === 1 ? ' folder' : ' folders') }));
+  if (f && f.deleted) c.push(el('span', { class: 'chip del', title: 'deleted folders', text: '−' + f.deleted + (f.deleted === 1 ? ' folder' : ' folders') }));
   if (!c.length) c.push(el('span', { class: 'chip off', text: 'no changes' }));
   return el('div', { class: 'chips' }, c);
 }
@@ -185,7 +188,8 @@ function reportLinks(r) {
   return el('div', { class: 'links' },
     el('a', { href: p + 'report.html', target: '_blank', rel: 'noopener', text: 'Open' }),
     el('a', { href: p + 'report.json', target: '_blank', rel: 'noopener', text: 'JSON' }),
-    el('a', { href: p + 'undo.reg', text: 'undo.reg' }));
+    el('a', { href: p + 'undo.reg', text: 'undo.reg' }),
+    r.folders && el('a', { href: p + 'cleanup.ps1', text: 'cleanup.ps1' }));
 }
 
 function reportTable(list, full) {
@@ -328,25 +332,55 @@ function renderNoise() {
   $('nav-noise').textContent = rules.length;
 }
 
+function lines(v) { return v.split('\n').map((l) => l.trim()).filter((l) => l); }
+
+function renderFolderForm() {
+  const f = draft.folders;
+  $('f-folders').checked = f.enabled;
+  $('f-folder-roots').value = (f.roots || []).join('\n');
+  $('f-folder-exclude').value = (f.exclude || []).join('\n');
+  $('f-folder-limit').value = f.limit;
+  $('nav-folders').textContent = f.enabled ? 'on' : 'off';
+}
+
+function bindFolderForm() {
+  $('f-folders').addEventListener('change', (e) => { draft.folders.enabled = e.target.checked; $('nav-folders').textContent = e.target.checked ? 'on' : 'off'; changed(); });
+  $('f-folder-roots').addEventListener('input', (e) => { draft.folders.roots = lines(e.target.value); changed(); });
+  $('f-folder-exclude').addEventListener('input', (e) => { draft.folders.exclude = lines(e.target.value); changed(); });
+  $('f-folder-limit').addEventListener('input', (e) => { draft.folders.limit = e.target.value.trim(); changed(); });
+}
+
+function renderFolderNoise() {
+  const box = $('folder-noise-rules');
+  const rules = draft.folder_noise_rules;
+  const head = el('div', { class: 'rule fnoise head' }, el('span', { text: 'Name' }), el('span', { text: 'Folder pattern' }), el('span', { text: '' }));
+  box.replaceChildren(head, ...rules.map((r, i) => el('div', { class: 'rule fnoise', 'data-index': i },
+    textInput(r, 'name', 'name', 'Name'), textInput(r, 'path', '?:\\ProgramData\\Vendor\\Cache\\**', 'Folder pattern'),
+    moveButtons(rules, i, renderFolderNoise))));
+}
+
 function renderSettings() {
   renderSessionForm();
   renderDetection();
   renderNoise();
+  renderFolderForm();
+  renderFolderNoise();
   updateSavebar();
 }
 
 function markInvalid(field) {
   if (!field) return;
-  const m = /^(detection_rules|noise_rules)\[(\d+)\]$/.exec(field);
+  const lists = { detection_rules: ['detection-rules', 'detection'], noise_rules: ['noise-rules', 'noise'], folder_noise_rules: ['folder-noise-rules', 'folders'] };
+  const m = /^(detection_rules|noise_rules|folder_noise_rules)\[(\d+)\]$/.exec(field);
   if (m) {
-    const box = $(m[1] === 'detection_rules' ? 'detection-rules' : 'noise-rules');
-    const row = box.querySelector('[data-index="' + m[2] + '"]');
+    const [box, page] = lists[m[1]];
+    const row = $(box).querySelector('[data-index="' + m[2] + '"]');
+    location.hash = page;
     if (row) { row.classList.add('invalid'); row.scrollIntoView({ block: 'center' }); }
-    location.hash = m[1] === 'detection_rules' ? 'detection' : 'noise';
     return;
   }
   const f = document.querySelector('[data-field="' + field + '"]');
-  if (f) { f.classList.add('invalid'); location.hash = 'session'; }
+  if (f) { f.classList.add('invalid'); location.hash = f.closest('section.page').id.slice('page-'.length); }
 }
 
 async function loadSettings() {
@@ -376,6 +410,7 @@ async function save() {
 
 function setupSettings() {
   bindSessionForm();
+  bindFolderForm();
   $('save').addEventListener('click', save);
   $('discard').addEventListener('click', () => loadSettings().catch(() => {}));
   $('reset-defaults').addEventListener('click', async () => {
@@ -394,6 +429,13 @@ function setupSettings() {
     renderNoise();
     changed();
     const rows = $('noise-rules').querySelectorAll('input[name=key]');
+    rows[rows.length - 1].focus();
+  });
+  $('add-folder-noise').addEventListener('click', () => {
+    draft.folder_noise_rules.push({ name: 'new-rule', path: '' });
+    renderFolderNoise();
+    changed();
+    const rows = $('folder-noise-rules').querySelectorAll('input[name=path]');
     rows[rows.length - 1].focus();
   });
   window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault(); });

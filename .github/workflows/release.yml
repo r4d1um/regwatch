@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: MIT
+# Release: VERSION is the only place the version is written down. On pull
+# requests this is a dry run (check, build, verify on Windows). On main, if
+# the tag v<VERSION> does not exist yet, the same packages become the tag and
+# the GitHub release; otherwise nothing is published.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'VERSION'
+      - 'CHANGELOG.md'
+      - 'tools/release/**'
+      - '.github/workflows/release.yml'
+  pull_request:
+    paths:
+      - 'VERSION'
+      - 'CHANGELOG.md'
+      - 'tools/release/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Never cancel a run on main half-way through publishing.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Check and build packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
+      prerelease: ${{ steps.pkg.outputs.prerelease }}
+      tag_exists: ${{ steps.tag.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+
+      - name: VERSION and CHANGELOG
+        run: go run ./tools/release -check
+
+      - name: go vet + tests (the Windows tests ran on the pull request)
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test -count=1 ./...
+
+      - name: Build packages (reproducible, entry time = commit time)
+        id: pkg
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          go run ./tools/release -out dist
+          v=$(cat dist/version.txt)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          case "$v" in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac >> "$GITHUB_OUTPUT"
+
+      - name: Does tag v${{ steps.pkg.outputs.version }} exist?
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/git/ref/tags/v${{ steps.pkg.outputs.version }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::v${{ steps.pkg.outputs.version }} is already released; nothing will be published"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  verify:
+    name: Verify packages on Windows
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: dist
+
+      - name: Checksums, version stamp, install script preflight
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ needs.build.outputs.version }}'
+          foreach ($line in Get-Content dist/SHA256SUMS) {
+            $sum, $name = $line -split '  ', 2
+            $got = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $sum) { throw "checksum mismatch for $name" }
+          }
+          $pkg = "regwatch-$v-windows-amd64"
+          Expand-Archive "dist/$pkg.zip" -DestinationPath "$env:RUNNER_TEMP"
+          $dir = Join-Path $env:RUNNER_TEMP $pkg
+          Get-ChildItem $dir | Format-Table Name, Length
+          $out = & "$dir/regwatch.exe" version
+          if ($out -ne "regwatch $v") { throw "regwatch.exe reports '$out', want 'regwatch $v'" }
+          Set-Location $dir
+          ./Install-RegWatch.ps1 -PreflightOnly
+          if ($LASTEXITCODE -ne 0) { throw "Install-RegWatch.ps1 -PreflightOnly failed ($LASTEXITCODE)" }
+
+  release:
+    name: Tag and publish
+    needs: [build, verify]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.tag_exists == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: dist
+
+      - name: Create tag v${{ needs.build.outputs.version }} and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          flags=""
+          if [ "${{ needs.build.outputs.prerelease }}" = "true" ]; then flags="--prerelease"; fi
+          gh release create "v$VERSION" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "regwatch $VERSION" \
+            --notes-file dist/notes.md \
+            $flags \
+            dist/*.zip dist/SHA256SUMS

@@ -1,6 +1,12 @@
 # Changelog
 
+Entries for the next release go under "Unreleased". To release, rename that
+heading to the new version and put the same version into `VERSION`; merging
+to main then creates the tag and the GitHub release.
+
 ## Unreleased
+
+## 0.1.0
 
 - Read-only hive parser (regf) with protection against corrupt hives.
 - Offline diff of hive snapshots, noise filter with editable rules.
@@ -31,3 +37,7 @@
   session and the report names the process that wrote each change
   (`writers` per change, `registry_log` summary with unmatched writes; JSON
   fields added, schema stays 1).
+- Releases: `VERSION` holds the version; merging a new version to main makes
+  CI create the tag and a GitHub release with reproducible zips for Windows
+  amd64 and arm64 (`regwatch.exe`, `Install-RegWatch.ps1`, licence, docs)
+  plus `SHA256SUMS`.

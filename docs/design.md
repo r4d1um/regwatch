@@ -144,9 +144,22 @@ everything is tested on Linux with sample data.
 - **Matching** is by kind (key added - created key, value added/changed -
   set value, ...), key path and value name, case-insensitive. Writes that
   left no listed change are listed separately (capped at 500).
+- **Releases.** `VERSION` is the single source; release builds get it via
+  `-ldflags -X main.version`, every other build says `dev` (the commit is in
+  `/version` either way). Merging a new version to main makes the Release
+  workflow create tag + release (sessions can't push tags); an existing tag
+  means nothing is published, so pushes that only touch the changelog are
+  safe. The packages are built once on Linux (`tools/release`, stdlib only),
+  checked on a Windows runner (checksums, `regwatch.exe version`,
+  `Install-RegWatch.ps1 -PreflightOnly`) and the same files are published,
+  never rebuilt. Zips are reproducible (sorted entries, entry time = commit
+  time, `-trimpath`) so anyone can rebuild a tag and compare `SHA256SUMS`.
+  Only amd64 and arm64: the ETW consumer is 64-bit only. The install script
+  sits next to `regwatch.exe` in the zip because its default `-Binary` is the
+  current folder. No code signing yet (needs a certificate; SmartScreen will
+  warn on first start).
 
 ## Next steps
 
-1. Releases: version in one place, tag + release from CI when it changes.
-2. Report page on phones: the fixed-width change table squeezes the value
+1. Report page on phones: the fixed-width change table squeezes the value
    columns below ~600 px.

@@ -6,7 +6,8 @@ write anything, saves them again when the install has finished, and produces a
 report of every added, changed and deleted key and value, plus a `.reg` file
 that reverts them.
 
-> **Status:** early development, no release yet. The offline part (hive
+> **Status:** early development; releases are on the
+> [Releases page](https://github.com/r4d1um/regwatch/releases). The offline part (hive
 > parser, diff, noise filter, reports, undo file, `regwatch diff`), the
 > watcher in the foreground (`regwatch run`) and the Windows service with its
 > local web UI (`regwatch service`) work and are tested end to end on Windows;
@@ -43,13 +44,25 @@ No kernel driver is involved: nothing to sign, no risk of a blue screen.
 
 ## Watching installs
 
+### Download
+
+Each release has a zip per architecture (`regwatch-<version>-windows-amd64.zip`,
+`...-arm64.zip`) with `regwatch.exe`, `Install-RegWatch.ps1`, this README,
+the changelog and the licence, plus `SHA256SUMS`. Check the download with
+`Get-FileHash .\regwatch-<version>-windows-amd64.zip` against that file. The
+zips are reproducible: building the same tag with the same Go version
+(`go run ./tools/release -out dist` with `SOURCE_DATE_EPOCH` set to the commit
+time) gives the same checksums.
+
 ### As a service
 
-In an elevated PowerShell:
+In an elevated PowerShell, in the unpacked folder:
 
 ```powershell
-./scripts/Install-RegWatch.ps1 -Binary .\regwatch.exe            # -Upgrade to replace a version
+./Install-RegWatch.ps1                       # -Upgrade to replace a version
 ```
+
+From a checkout, pass the binary: `./scripts/Install-RegWatch.ps1 -Binary .\regwatch.exe`.
 
 The script copies the binary to `%ProgramFiles%\RegWatch`, creates
 `%ProgramData%\RegWatch` (readable by SYSTEM and Administrators only, because
@@ -178,6 +191,16 @@ Go 1.24 or newer, no third-party modules.
 go test -race ./...
 GOOS=windows GOARCH=amd64 go build -o regwatch.exe ./cmd/regwatch
 ```
+
+### Releasing
+
+`VERSION` is the only place the version is written down; local builds report
+`dev`. To release, rename `## Unreleased` in `CHANGELOG.md` to the new version,
+put the same version into `VERSION` and merge to main. The Release workflow
+checks both, runs the tests, builds the zips, verifies them on Windows and,
+if the tag `v<version>` does not exist yet, creates it and the GitHub release
+with that changelog section as notes. Pull requests get the same run without
+publishing. A version like `0.2.0-rc.1` becomes a pre-release.
 
 `go run ./tools/demoui` serves the web UI on sample data (sample reports, a
 running session) without Windows; `go run ./tools/demoreport -out DIR` writes a

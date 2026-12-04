@@ -4,7 +4,9 @@ RegWatch documents what an installer does to the Windows registry. It notices
 when an installer starts, saves the relevant hives before the installer can
 write anything, saves them again when the install has finished, and produces a
 report of every added, changed and deleted key and value, plus a `.reg` file
-that reverts them.
+that reverts them. It also lists the folders the install created or deleted,
+with a PowerShell script that moves the new ones to the Recycle Bin for a
+later cleanup.
 
 > **Status:** early development; releases are on the
 > [Releases page](https://github.com/r4d1um/regwatch/releases). The offline part (hive
@@ -31,7 +33,8 @@ that reverts them.
    Background noise (Defender signatures, DHCP leases, Explorer MRU lists, …) is
    filtered by editable rules but still listed separately in the report.
 6. **Report** – `report.html` (self-contained, no external resources),
-   `report.json` (versioned schema, fields are only ever added) and `undo.reg`.
+   `report.json` (versioned schema, fields are only ever added), `undo.reg`
+   and `cleanup.ps1`.
 7. **Who wrote it (optional)** – with the registry event log turned on,
    ETW (`Microsoft-Windows-Kernel-Registry`) records the writes of the
    session's processes while the session runs, and the report names the
@@ -39,6 +42,11 @@ that reverts them.
    top of the snapshots, which stay the source of truth. Off by default,
    because the provider reports every registry write on the system while
    a session runs.
+8. **Folders** – next to each registry snapshot, every folder on the system
+   drive is listed (Windows itself, the Recycle Bin and System Volume
+   Information left out; links are never followed). Comparing both listings
+   gives the new folders (topmost only, with files, subfolders and size)
+   and the deleted ones.
 
 No kernel driver is involved: nothing to sign, no risk of a blue screen.
 
@@ -138,6 +146,36 @@ started, so the start of the path is unknown.
 
 ![Report with writers (sample data)](docs/screenshots/report-writers-light.png)
 
+### Folders and cleanup.ps1
+
+The Folders page of the web UI sets what is listed (default: all of
+`%SystemDrive%\`), what is left out, the longest time one listing may take
+(default 2 minutes) and folder noise rules (MSI rollback, error reporting,
+shell caches, …). The installer stays paused while the first listing runs
+(at the same time as the registry snapshot); how long that takes depends on
+the number of folders and the disk. If the first listing takes longer than the limit, folders are not
+tracked in that session and the report says so. Folders that cannot be read
+are skipped in both listings, so they never show up as new or deleted.
+
+Each report then has a `cleanup.ps1`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File cleanup.ps1          # dry run: shows what it would do
+powershell -ExecutionPolicy Bypass -File cleanup.ps1 -Apply   # moves the new folders to the Recycle Bin
+```
+
+It skips folders that are gone, have become links, or whose content changed
+since the report (file count or size; `-Force` removes them anyway), and
+never touches deleted folders, noise, system or profile folders. Folders in
+Program Files or ProgramData need an elevated PowerShell. RegWatch never
+runs it by itself. In the console, `-folders=false`, `-folders-root
+"C:\Program Files;D:\Apps"` and `-folders-limit 5m` override the settings
+for one run.
+
+![Folders in a report (sample data)](docs/screenshots/report-folders-light.png)
+
+![Folders settings (sample data)](docs/screenshots/ui-folders-light.png)
+
 ## Comparing snapshots by hand
 
 `regwatch diff` works on any platform with hive files written by `reg save`:
@@ -218,9 +256,11 @@ Windows PowerShell 5.1 and PowerShell 7.
 ## Disclaimer
 
 RegWatch reads the registry and, during a monitored install, briefly suspends
-the installer process. Importing an `undo.reg` file changes the registry and
-can break software or Windows itself if the file is wrong for the system it is
-imported on. The software is provided as is, without warranty of any kind
+the installer process (also while it lists folders). Importing an `undo.reg`
+file changes the registry and can break software or Windows itself if the
+file is wrong for the system it is imported on; running `cleanup.ps1` with
+`-Apply` moves folders to the Recycle Bin, which can break the software
+that uses them. Review both first. The software is provided as is, without warranty of any kind
 (see [LICENSE](LICENSE)); use it at your own risk.
 
 ## License

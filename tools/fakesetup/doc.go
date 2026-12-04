@@ -11,5 +11,12 @@
 //	HKLM\SOFTWARE\RegWatchE2E\Child            added by the child reg.exe
 //	HKCU\Software\RegWatchE2E\Settings         key added, Theme = dark
 //
-// The test creates the Existing key before the run. Windows only.
+// With REGWATCH_E2E_FOLDERS set to a folder it also changes folders there:
+//
+//	Contoso Widget\widget.dll (1000 bytes), Contoso Widget\docs\readme.txt (10 bytes)
+//	FromChild                                created by a child cmd.exe
+//	Doomed                                   deleted with its content
+//
+// The test creates the Existing key and the Doomed folder before the run.
+// Windows only.
 package main

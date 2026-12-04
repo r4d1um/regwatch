@@ -12,6 +12,14 @@ to main then creates the tag and the GitHub release.
   Processes and Compared hives tables also stack on phones, so nothing
   scrolls sideways at 390 px. Fixes the phone view hiding the Key column of
   unmatched writes; the command line of processes is now shown there too.
+- Folders: before and after each session every folder on the system drive
+  is listed (editable roots, exclusions, time limit and folder noise rules
+  on the new Folders settings page). The report lists new folders (topmost,
+  with files, subfolders and size) and deleted folders; `report.json` gets a
+  `folders` section (schema 1, field added). Each report has a
+  `cleanup.ps1` that moves the new folders to the Recycle Bin (dry run
+  unless `-Apply`; skips changed folders unless `-Force`). `regwatch run`
+  gets `-folders`, `-folders-root` and `-folders-limit`.
 
 ## 0.1.0
 

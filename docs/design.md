@@ -158,8 +158,15 @@ everything is tested on Linux with sample data.
   sits next to `regwatch.exe` in the zip because its default `-Binary` is the
   current folder. No code signing yet (needs a certificate; SmartScreen will
   warn on first start).
+- **Report on phones.** Below 600 px each change row becomes a stacked block
+  (kind and type, value name, then Old and New with a label) instead of a
+  five-column table, so values wrap at full width. CSS only, no script, so
+  the report stays one static file. A missing side (Old of an added value)
+  is hidden by class, not by `:empty`: an empty string is a real value and
+  shows as "(empty)".
 
 ## Next steps
 
-1. Report page on phones: the fixed-width change table squeezes the value
-   columns below ~600 px.
+1. Report page on phones: the registry log and process tables still scroll
+   sideways inside their panels at 390 px.
+2. Code signing for the release binaries.

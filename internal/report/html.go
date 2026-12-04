@@ -110,6 +110,15 @@ td.v{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:bre
 .by{display:block;margin-top:2px;font-family:system-ui,sans-serif;font-size:12px;color:var(--muted);word-break:normal;overflow-wrap:anywhere}
 .key .by{display:inline-block;margin-left:8px}
 .by b{font-weight:600;color:var(--fg)}.by i{font-style:normal;border-bottom:1px dotted var(--muted);cursor:help}
+@media (max-width:600px){main{padding:16px 12px}.nested{margin-left:10px}
+table.chg,table.chg tbody{display:block}table.chg tr.hd{display:none}
+table.chg tr{display:grid;grid-template-columns:auto 1fr;column-gap:8px;padding:8px 12px;border-top:1px solid var(--line)}
+table.chg td{display:block;border:0;padding:2px 0;min-width:0}
+table.chg td.k{grid-column:1;grid-row:1}table.chg td.t{grid-column:2;grid-row:1;align-self:center;color:var(--muted);font-size:12px}
+table.chg td.n,table.chg td.o,table.chg td.w{grid-column:1/-1}table.chg td.n{font-weight:600}table.chg td.n .by,table.chg td.n .muted{font-weight:400}
+table.chg td.none{display:none}
+table.chg td[data-l]::before{content:attr(data-l);display:block;font-family:system-ui,sans-serif;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+table.chg td.o+td.w{margin-top:4px}}
 </style>
 </head>
 <body><main>
@@ -148,11 +157,12 @@ td.v{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:bre
 {{define "groups"}}{{range groups .}}<div class="panel{{if .Nested}} nested{{end}}">
 <div class="key">{{if .Kind}}<span class="tag {{.Kind}}">{{label .Kind}}</span>{{end}}{{.Key}}{{template "writers" .Writers}}</div>
 {{if .Changes}}<table class="chg"><colgroup><col style="width:110px"><col style="width:24%"><col style="width:13%"><col><col></colgroup>
-<tr><th></th><th>Value</th><th>Type</th><th>Old</th><th>New</th></tr>
-{{range .Changes}}<tr><td><span class="tag {{.Kind}}">{{label .Kind}}</span></td><td class="v">{{vname .Value}}{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}{{template "writers" .Writers}}</td>
-<td>{{if .New}}{{.New.Type}}{{else if .Old}}{{.Old.Type}}{{end}}</td>
-<td class="v">{{if .Old}}{{.Old.Display}}{{end}}</td><td class="v">{{if .New}}{{.New.Display}}{{end}}</td></tr>{{end}}
+<tr class="hd"><th></th><th>Value</th><th>Type</th><th>Old</th><th>New</th></tr>
+{{range .Changes}}<tr><td class="k"><span class="tag {{.Kind}}">{{label .Kind}}</span></td><td class="v n">{{vname .Value}}{{if .Noise}}<br><span class="muted">rule: {{.Noise}}</span>{{end}}{{template "writers" .Writers}}</td>
+<td class="t">{{if .New}}{{.New.Type}}{{else if .Old}}{{.Old.Type}}{{end}}</td>
+<td class="v o{{if not .Old}} none{{end}}" data-l="Old">{{with .Old}}{{template "data" .}}{{end}}</td><td class="v w{{if not .New}} none{{end}}" data-l="New">{{with .New}}{{template "data" .}}{{end}}</td></tr>{{end}}
 </table>{{end}}</div>{{end}}{{end}}
+{{define "data"}}{{if .Display}}{{.Display}}{{else}}<span class="muted">(empty)</span>{{end}}{{end}}
 {{define "writers"}}{{with .}}<span class="by">by {{range $i, $w := .}}{{if $i}}, {{end}}{{if $w.Partial}}<i title="matched by the end of the key path only">~</i>{{end}}<b title="{{$w.Image}}">{{writer $w}}</b>{{end}}</span>{{end}}{{end}}`))
 
 // WriteHTML writes the self-contained HTML report (no external resources).

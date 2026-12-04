@@ -179,3 +179,32 @@ func TestHTMLWriters(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLChangeCells(t *testing.T) {
+	name, other := "Path", "Mode"
+	r := &Report{Schema: Schema, Changes: []Change{
+		{Kind: hivediff.ValueChanged, Key: `HKLM\SOFTWARE\Contoso`, Value: &name,
+			Old: &Data{Type: "REG_SZ"}, New: &Data{Type: "REG_SZ", Display: `C:\Contoso`}},
+		{Kind: hivediff.ValueAdded, Key: `HKLM\SOFTWARE\Contoso`, Value: &other,
+			New: &Data{Type: "REG_DWORD", Display: "0x00000001 (1)"}},
+	}}
+	var buf bytes.Buffer
+	if err := r.WriteHTML(&buf); err != nil {
+		t.Fatal(err)
+	}
+	html := buf.String()
+	for _, want := range []string{
+		// an empty string is still a value: shown, and kept on phones
+		`<td class="v o" data-l="Old"><span class="muted">(empty)</span></td><td class="v w" data-l="New">C:\Contoso</td>`,
+		// a missing side is hidden on phones
+		`<td class="v o none" data-l="Old"></td><td class="v w" data-l="New">0x00000001 (1)</td>`,
+		`<tr class="hd">`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML misses %q", want)
+		}
+	}
+	if strings.Count(html, "@media (max-width:600px)") < 2 {
+		t.Error("phone layout CSS missing")
+	}
+}

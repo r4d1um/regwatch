@@ -6,6 +6,9 @@ to main then creates the tag and the GitHub release.
 
 ## Unreleased
 
+- HTML report: change rows stack on phones (below 600 px) instead of
+  squeezing the value columns; empty string values show as "(empty)".
+
 ## 0.1.0
 
 - Read-only hive parser (regf) with protection against corrupt hives.

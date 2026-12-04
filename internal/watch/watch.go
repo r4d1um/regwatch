@@ -8,6 +8,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/r4d1um/regwatch/internal/detect"
 	"github.com/r4d1um/regwatch/internal/etw"
+	"github.com/r4d1um/regwatch/internal/folders"
 	"github.com/r4d1um/regwatch/internal/reports"
 	"github.com/r4d1um/regwatch/internal/session"
 	"github.com/r4d1um/regwatch/internal/settings"
@@ -61,6 +63,13 @@ type Status struct {
 	LastReportAt    time.Time `json:"last_report_at,omitempty"`
 	LastError       string    `json:"last_error,omitempty"`
 	LastErrorAt     time.Time `json:"last_error_at,omitempty"`
+	// Folder warm-up: a background listing between sessions that keeps
+	// the folders in the file system cache for the next first listing.
+	WarmUpRunning     bool      `json:"folder_warm_up_running"`
+	WarmUps           int64     `json:"folder_warm_ups"`
+	LastWarmUpAt      time.Time `json:"last_folder_warm_up_at,omitempty"`
+	LastWarmUpSeconds float64   `json:"last_folder_warm_up_seconds,omitempty"`
+	LastWarmUpDirs    int       `json:"last_folder_warm_up_folders,omitempty"`
 }
 
 // Stats is the shared, concurrency-safe Status.
@@ -95,6 +104,17 @@ type loop struct {
 	cur     settings.Settings
 	pending bool
 	images  map[uint32]string
+
+	// folder warm-up; only the loop goroutine touches these
+	warmRunning bool
+	warmCancel  context.CancelFunc
+	warmDone    chan warmResult
+	lastWarm    time.Time // last finished warm-up or session (zero: run soon)
+}
+
+type warmResult struct {
+	st  folders.Stats
+	err error
 }
 
 // Run processes events until ctx ends, the source stops (srcDone) or, with
@@ -119,7 +139,7 @@ func Run(ctx context.Context, events <-chan etw.Event, srcDone <-chan error, o O
 	if o.Deps.Log == nil {
 		o.Deps.Log = func(string, ...any) {}
 	}
-	l := &loop{o: o, images: map[uint32]string{}}
+	l := &loop{o: o, images: map[uint32]string{}, warmDone: make(chan warmResult, 1)}
 	now := o.Now()
 	o.Stats.update(func(s *Status) { s.Started, s.LastTick, s.SourceRunning = now, now, true })
 	if err := l.apply(); err != nil {
@@ -144,6 +164,9 @@ func Run(ctx context.Context, events <-chan etw.Event, srcDone <-chan error, o O
 				lastPrune = now
 				l.prune(now)
 			}
+			l.maybeWarm(ctx, now)
+		case w := <-l.warmDone:
+			l.warmed(w)
 		case <-o.Store.Changed():
 			l.pending = true
 			o.Stats.update(func(s *Status) { s.SettingsPending = true })
@@ -160,6 +183,7 @@ func Run(ctx context.Context, events <-chan etw.Event, srcDone <-chan error, o O
 			l.stop("event source failed")
 			return err
 		case <-ctx.Done():
+			l.cancelWarm()
 			l.stop("stopped")
 			select {
 			case err := <-srcDone:
@@ -192,6 +216,10 @@ func (l *loop) apply() error {
 	}
 	d := l.o.Deps
 	d.KeepHives, d.RegistryLog, d.FolderSetup = s.KeepHives, s.RegistryLog, c.Folders
+	d.OnBegin = l.cancelWarm
+	// new roots or limits: stop a running warm-up and warm up again soon
+	l.cancelWarm()
+	l.lastWarm = time.Time{}
 	l.runner = session.New(d, detect.NewTracker(c.Matcher, c.Config), c.Filter)
 	l.cur, l.pending = s, false
 	l.o.Stats.update(func(st *Status) { st.SettingsApplied++; st.SettingsPending = false })
@@ -262,6 +290,7 @@ func (l *loop) done(dir string, err error, now time.Time) {
 	}
 	if dir != "" {
 		l.o.Stats.update(func(s *Status) { s.Reports++; s.LastReport, s.LastReportAt = dir, now })
+		l.lastWarm = now // the session's second listing just read the folders
 	}
 	l.syncActive()
 }
@@ -298,5 +327,60 @@ func folderInfo(c *settings.Compiled) string {
 	if c.Folders == nil {
 		return "off"
 	}
-	return fmt.Sprintf("%s (limit %s)", strings.Join(c.Folders.Config.Roots, "; "), c.Folders.Limit)
+	warm := "off"
+	if c.Folders.WarmUp > 0 {
+		warm = "every " + settings.Duration(c.Folders.WarmUp).String()
+	}
+	return fmt.Sprintf("%s (limit %s, warm-up %s)", strings.Join(c.Folders.Config.Roots, "; "), c.Folders.Limit, warm)
+}
+
+// maybeWarm starts the background folder listing when no session runs and
+// the last one (or the last session) is older than the warm-up interval.
+func (l *loop) maybeWarm(ctx context.Context, now time.Time) {
+	every := l.runner.WarmUpEvery()
+	if every == 0 || l.warmRunning || l.runner.Active() != nil || ctx.Err() != nil {
+		return
+	}
+	if !l.lastWarm.IsZero() && now.Sub(l.lastWarm) < every {
+		return
+	}
+	wctx, cancel := context.WithCancel(ctx)
+	l.warmRunning, l.warmCancel = true, cancel
+	l.o.Stats.update(func(s *Status) { s.WarmUpRunning = true })
+	r, done := l.runner, l.warmDone
+	go func() {
+		st, err := r.WarmFolders(wctx)
+		done <- warmResult{st, err}
+	}()
+}
+
+// cancelWarm stops a running warm-up; its result still arrives on warmDone.
+func (l *loop) cancelWarm() {
+	if l.warmCancel != nil {
+		l.warmCancel()
+		l.warmCancel = nil
+	}
+}
+
+func (l *loop) warmed(w warmResult) {
+	l.cancelWarm()
+	l.warmRunning = false
+	now := l.o.Now()
+	switch {
+	case w.err == nil:
+		l.lastWarm = now
+		l.o.Deps.Log("folders warmed up: %d folders in %s", w.st.Dirs, w.st.Took.Round(time.Millisecond))
+		l.o.Stats.update(func(s *Status) {
+			s.WarmUpRunning = false
+			s.WarmUps++
+			s.LastWarmUpAt, s.LastWarmUpSeconds, s.LastWarmUpDirs = now, w.st.Took.Seconds(), w.st.Dirs
+		})
+		return
+	case errors.Is(w.err, context.Canceled):
+		l.o.Deps.Log("folder warm-up stopped after %d folders (session began, settings changed or shutting down)", w.st.Dirs)
+	default:
+		l.o.Deps.Log("folder warm-up failed: %v", w.err)
+		l.lastWarm = now // do not retry every second
+	}
+	l.o.Stats.update(func(s *Status) { s.WarmUpRunning = false })
 }

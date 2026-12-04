@@ -353,6 +353,11 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	m.gauge("regwatch_session_active_processes", "Processes in the running session.", float64(st.ActiveProcesses), "")
 	m.gauge("regwatch_last_report_timestamp_seconds", "Time of the last report.", unix(st.LastReportAt), "")
 	m.gauge("regwatch_last_error_timestamp_seconds", "Time of the last error.", unix(st.LastErrorAt), "")
+	m.counter("regwatch_folder_warm_ups_total", "Finished background folder listings (cache warm-ups).", st.WarmUps)
+	m.gauge("regwatch_folder_warm_up_running", "1 while a background folder listing runs.", b2f(st.WarmUpRunning), "")
+	m.gauge("regwatch_folder_warm_up_last_timestamp_seconds", "Time the last folder warm-up finished.", unix(st.LastWarmUpAt), "")
+	m.gauge("regwatch_folder_warm_up_last_duration_seconds", "How long the last folder warm-up took.", st.LastWarmUpSeconds, "")
+	m.gauge("regwatch_folder_warm_up_last_folders", "Folders read by the last folder warm-up.", float64(st.LastWarmUpDirs), "")
 }
 
 type metricWriter struct{ w io.Writer }

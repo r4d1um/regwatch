@@ -26,19 +26,26 @@ func TestDefaultsCompile(t *testing.T) {
 
 func TestFoldersCompile(t *testing.T) {
 	s := Defaults()
-	env := map[string]string{"SystemDrive": "C:", "SystemRoot": `C:\Windows`}
+	env := map[string]string{"SystemDrive": "C:", "SystemRoot": `C:\Windows`, "ProgramData": `C:\ProgramData`,
+		"ProgramFiles": `C:\Program Files`, "ProgramFiles(x86)": `C:\Program Files (x86)`}
 	fs, err := s.compileFolders(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(fs.Config.Roots, "|"); got != `C:\` {
-		t.Errorf("roots %q", got)
+	if got, want := strings.Join(fs.Config.Roots, "|"), `C:\*|C:\Program Files|C:\Program Files (x86)|C:\ProgramData|C:\Users`; got != want {
+		t.Errorf("roots %q, want %q", got, want)
 	}
-	if fs.Config.Exclude[0] != `C:\Windows` || fs.Limit != 2*time.Minute {
+	if fs.Config.Exclude[0] != `C:\Windows` || fs.Limit != 2*time.Minute || fs.WarmUp != 3*time.Hour {
 		t.Errorf("setup %+v", fs)
 	}
 	if r, ok := fs.Filter.Match(`C:\Config.Msi`); !ok || r != "msi-rollback" {
 		t.Errorf("filter: %q %v", r, ok)
+	}
+
+	// A final \* (also with / or a trailing backslash) is allowed; warm-up 0 is off.
+	s.Folders.Roots, s.Folders.WarmUp = []string{`D:\*`, `E:/Tools/*/`, `F:\Data\*\`}, 0
+	if fs, err := s.compileFolders(os.Getenv); err != nil || strings.Join(fs.Config.Roots, "|") != `D:\*|E:\Tools\*|F:\Data\*` {
+		t.Errorf("shallow roots: %v %v", fs, err)
 	}
 
 	// Off: no setup, but the rules are still checked.
@@ -85,8 +92,10 @@ func TestCompileRejects(t *testing.T) {
 		"noise_rules:":                func(s *Settings) { s.Noise[0].Key = "" },
 		"folders.limit":               func(s *Settings) { s.Folders.Limit = Duration(time.Second) },
 		"folders.roots: at least":     func(s *Settings) { s.Folders.Roots = nil },
-		"folders.roots: line 2":       func(s *Settings) { s.Folders.Roots = append(s.Folders.Roots, " ") },
-		"patterns only":               func(s *Settings) { s.Folders.Roots = []string{`C:\Users\*`} },
+		"folders.roots: line 2":       func(s *Settings) { s.Folders.Roots = []string{`C:\`, " "} },
+		"patterns only":               func(s *Settings) { s.Folders.Roots = []string{`C:\Users\*\AppData`} },
+		"only a final":                func(s *Settings) { s.Folders.Roots = []string{`C:\Prog*`} },
+		"folders.warm_up":             func(s *Settings) { s.Folders.WarmUp = Duration(time.Minute) },
 		"folders.exclude":             func(s *Settings) { s.Folders.Exclude = append(s.Folders.Exclude, "") },
 		"folder_noise_rules[0]: name": func(s *Settings) { s.FolderNoise[0].Name = "" },
 		"folder_noise_rules[1]: path": func(s *Settings) { s.FolderNoise[1].Path = " " },

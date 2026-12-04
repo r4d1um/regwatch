@@ -111,6 +111,10 @@ function trend(id, cls, text) {
   n.textContent = text;
 }
 
+function secs(x) {
+  return x < 60 ? x.toFixed(1) + ' s' : Math.floor(x / 60) + ' min ' + Math.round(x % 60) + ' s';
+}
+
 function fact(dl, label, value) {
   dl.append(el('dt', { text: label }), el('dd', {}, value));
 }
@@ -165,6 +169,11 @@ function renderStatus() {
   fact(svc, 'Started', when(s.started));
   fact(svc, 'Reports in', el('span', { class: 'image', text: s.report_dir }));
   fact(svc, 'Settings', s.settings_file ? el('span', { class: 'image', text: s.settings_file }) : 'not saved (memory only)');
+  if (s.folder_warm_up_running) fact(svc, 'Folder warm-up', 'running');
+  else if (s.last_folder_warm_up_at) {
+    fact(svc, 'Folder warm-up', ago(s.last_folder_warm_up_at, now) + ' ago: ' +
+      s.last_folder_warm_up_folders.toLocaleString() + ' folders in ' + secs(s.last_folder_warm_up_seconds));
+  }
   if (s.last_error) fact(svc, 'Last error', el('span', { class: 'image', text: s.last_error }));
   $('nav-reports').textContent = s.stored_reports;
 }
@@ -340,6 +349,7 @@ function renderFolderForm() {
   $('f-folder-roots').value = (f.roots || []).join('\n');
   $('f-folder-exclude').value = (f.exclude || []).join('\n');
   $('f-folder-limit').value = f.limit;
+  $('f-folder-warm').value = f.warm_up;
   $('nav-folders').textContent = f.enabled ? 'on' : 'off';
 }
 
@@ -348,6 +358,7 @@ function bindFolderForm() {
   $('f-folder-roots').addEventListener('input', (e) => { draft.folders.roots = lines(e.target.value); changed(); });
   $('f-folder-exclude').addEventListener('input', (e) => { draft.folders.exclude = lines(e.target.value); changed(); });
   $('f-folder-limit').addEventListener('input', (e) => { draft.folders.limit = e.target.value.trim(); changed(); });
+  $('f-folder-warm').addEventListener('input', (e) => { draft.folders.warm_up = e.target.value.trim(); changed(); });
 }
 
 function renderFolderNoise() {

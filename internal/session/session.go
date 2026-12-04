@@ -48,6 +48,9 @@ type Deps struct {
 	// the platform has none.
 	FolderSetup *folders.Setup
 	Folders     func(after bool) folders.Lister
+	// OnBegin is called when a session begins, before the installer is
+	// suspended (the watch loop stops its background folder warm-up there).
+	OnBegin func()
 }
 
 // RegistryLog is a running registry event log (*reglog.Log on Windows).
@@ -91,6 +94,9 @@ func (r *Runner) ProcessStarted(ctx context.Context, p detect.Process, at time.T
 		return
 	}
 	s := r.tracker.Active()
+	if r.deps.OnBegin != nil {
+		r.deps.OnBegin()
+	}
 	r.deps.Log("session %s: begins with pid %d (%s), %s", s.ID, p.PID, p.Image, d.Reason)
 	r.notes, r.beginOK = nil, false
 
@@ -136,6 +142,29 @@ func (r *Runner) folderConfig() folders.Config {
 	cfg.Exclude = append(append([]string(nil), cfg.Exclude...),
 		folders.FromNative(r.deps.WorkDir), folders.FromNative(r.deps.ReportDir))
 	return cfg
+}
+
+// ErrNoWarmUp is returned by WarmFolders when the folder listing or its
+// warm-up is off, or the platform has no lister.
+var ErrNoWarmUp = errors.New("folder warm-up is off")
+
+// WarmUpEvery is how often WarmFolders should run between sessions (0: never).
+func (r *Runner) WarmUpEvery() time.Duration {
+	if r.deps.FolderSetup == nil || r.deps.Folders == nil {
+		return 0
+	}
+	return r.deps.FolderSetup.WarmUp
+}
+
+// WarmFolders lists the session's folders without keeping anything, so
+// the next first listing finds them in the file system cache. It only
+// reads the runner's fixed dependencies, so it may run in another
+// goroutine while the runner handles events.
+func (r *Runner) WarmFolders(ctx context.Context) (folders.Stats, error) {
+	if r.WarmUpEvery() == 0 {
+		return folders.Stats{}, ErrNoWarmUp
+	}
+	return folders.Warm(ctx, r.deps.Folders(false), r.folderConfig())
 }
 
 // listFolders starts the first folder listing; the returned function waits

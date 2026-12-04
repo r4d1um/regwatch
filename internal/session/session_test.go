@@ -400,3 +400,29 @@ func TestSessionFoldersUnavailable(t *testing.T) {
 		t.Errorf("folders %v warnings %q", rep.Folders, rep.Warnings)
 	}
 }
+
+func TestOnBeginBeforeSuspendAndWarmFolders(t *testing.T) {
+	fp := &fakeProc{}
+	r, _, _ := newRunner(t, fp, false)
+	if _, err := r.WarmFolders(context.Background()); !errors.Is(err, ErrNoWarmUp) || r.WarmUpEvery() != 0 {
+		t.Errorf("warm-up without folder setup: %v, every %s", err, r.WarmUpEvery())
+	}
+	sc := folderstest.InstallScenario()
+	withFolders(t, r, sc, time.Minute)
+	r.deps.FolderSetup.WarmUp = time.Hour
+	st, err := r.WarmFolders(context.Background())
+	if err != nil || st.Dirs == 0 || r.WarmUpEvery() != time.Hour {
+		t.Fatalf("warm-up: %+v %v", st, err)
+	}
+	begun := 0
+	r.deps.OnBegin = func() {
+		begun++
+		if fp.suspended != 0 {
+			t.Error("OnBegin called after the installer was suspended")
+		}
+	}
+	runInstall(t, r)
+	if begun != 1 {
+		t.Errorf("OnBegin called %d times", begun)
+	}
+}

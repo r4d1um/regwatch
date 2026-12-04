@@ -27,7 +27,7 @@ func fakeStats(t *testing.T, running bool, lastTick time.Time) *watch.Stats {
 	t.Helper()
 	st := &watch.Stats{}
 	st.Set(watch.Status{Started: t0.Add(-time.Hour), LastTick: lastTick, SourceRunning: running,
-		Events: 42, ProcessStarts: 21, Sessions: 2, Reports: 2, Errors: 1, LastError: "snapshot of HKU\\x: denied",
+		Events: 42, WarmUps: 4, LastWarmUpSeconds: 6.4, LastWarmUpDirs: 1200, ProcessStarts: 21, Sessions: 2, Reports: 2, Errors: 1, LastError: "snapshot of HKU\\x: denied",
 		LastErrorAt: t0.Add(-10 * time.Minute), ActiveSession: "20260504-085930-3", ActiveSince: t0.Add(-30 * time.Second),
 		ActiveProcesses: 3, SettingsApplied: 1})
 	return st
@@ -105,6 +105,8 @@ func TestMetrics(t *testing.T) {
 		"regwatch_up 1", "regwatch_events_total 42", "regwatch_reports_total 2", "regwatch_errors_total 1",
 		"regwatch_reports_stored 1", "regwatch_session_active 1", "regwatch_session_active_seconds 30",
 		"regwatch_session_active_processes 3", "# TYPE regwatch_sessions_total counter",
+		"regwatch_folder_warm_ups_total 4", "regwatch_folder_warm_up_last_duration_seconds 6.4", "regwatch_folder_warm_up_last_folders 1200",
+		"regwatch_folder_warm_up_running 0",
 	} {
 		if !strings.Contains(body, want+"\n") && !strings.Contains(body, want) {
 			t.Errorf("metrics lack %q", want)

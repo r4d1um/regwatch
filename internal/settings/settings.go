@@ -35,6 +35,8 @@ const (
 	MaxRetentionDays = 3650
 	MinFolderLimit   = 5 * time.Second
 	MaxFolderLimit   = 30 * time.Minute
+	MinFolderWarmUp  = 10 * time.Minute
+	MaxFolderWarmUp  = 24 * time.Hour
 )
 
 // Duration is a time.Duration written as text ("15s", "1h0m0s") in JSON.
@@ -106,6 +108,11 @@ type Folders struct {
 	// paused during the first one; past the limit folders are not tracked
 	// in that session.
 	Limit Duration `json:"limit"`
+	// WarmUp is how often the folders are listed in the background between
+	// sessions, so the first listing of a session finds the file system's
+	// metadata in the cache (0: never). It also runs when the service
+	// starts.
+	WarmUp Duration `json:"warm_up"`
 }
 
 // Defaults returns the initial settings.
@@ -120,7 +127,8 @@ func Defaults() Settings {
 		Detection:     detect.DefaultRules(),
 		Noise:         noise.Defaults(),
 		Folders: Folders{Enabled: true, Roots: append([]string(nil), folders.DefaultRoots...),
-			Exclude: append([]string(nil), folders.DefaultExclude...), Limit: Duration(2 * time.Minute)},
+			Exclude: append([]string(nil), folders.DefaultExclude...), Limit: Duration(2 * time.Minute),
+			WarmUp: Duration(3 * time.Hour)},
 		FolderNoise: folders.Defaults(),
 	}
 }
@@ -203,6 +211,8 @@ func (s Settings) compileFolders(getenv func(string) string) (*folders.Setup, er
 	switch {
 	case time.Duration(fo.Limit) < MinFolderLimit || time.Duration(fo.Limit) > MaxFolderLimit:
 		return nil, &FieldError{"folders.limit", fmt.Sprintf("must be between %s and %s", MinFolderLimit, Duration(MaxFolderLimit))}
+	case fo.WarmUp != 0 && (time.Duration(fo.WarmUp) < MinFolderWarmUp || time.Duration(fo.WarmUp) > MaxFolderWarmUp):
+		return nil, &FieldError{"folders.warm_up", fmt.Sprintf("must be 0s (off) or between %s and %s", Duration(MinFolderWarmUp), Duration(MaxFolderWarmUp))}
 	case fo.Enabled && len(fo.Roots) == 0:
 		return nil, &FieldError{"folders.roots", "at least one folder is needed (or turn the folder listing off)"}
 	}
@@ -210,8 +220,10 @@ func (s Settings) compileFolders(getenv func(string) string) (*folders.Setup, er
 		if strings.TrimSpace(r) == "" {
 			return nil, &FieldError{"folders.roots", fmt.Sprintf("line %d is empty", i+1)}
 		}
-		if strings.ContainsAny(r, "*?") {
-			return nil, &FieldError{"folders.roots", fmt.Sprintf("%q: folders to list are plain paths, patterns only work in the exclude list", r)}
+		base := strings.ReplaceAll(strings.TrimRight(strings.TrimSpace(r), `\/`), "/", `\`)
+		base = strings.TrimSuffix(base, `\*`) // a final \* lists only the folders directly in it
+		if strings.ContainsAny(base, "*?") {
+			return nil, &FieldError{"folders.roots", fmt.Sprintf("%q: folders to list are plain paths (only a final \\* is allowed); patterns only work in the exclude list", r)}
 		}
 	}
 	for i, e := range fo.Exclude {
@@ -235,7 +247,7 @@ func (s Settings) compileFolders(getenv func(string) string) (*folders.Setup, er
 	if !fo.Enabled {
 		return nil, nil
 	}
-	setup := &folders.Setup{Filter: filter, Limit: time.Duration(fo.Limit)}
+	setup := &folders.Setup{Filter: filter, Limit: time.Duration(fo.Limit), WarmUp: time.Duration(fo.WarmUp)}
 	for _, r := range fo.Roots {
 		setup.Config.Roots = append(setup.Config.Roots, folders.CleanRoot(folders.Expand(r, getenv)))
 	}

@@ -58,8 +58,11 @@ func TestCleanRootAndUnder(t *testing.T) {
 	}
 }
 
+var sampleEnv = env(map[string]string{"SYSTEMDRIVE": "C:", "SYSTEMROOT": `C:\Windows`, "PROGRAMDATA": `C:\ProgramData`,
+	"PROGRAMFILES": `C:\Program Files`, "PROGRAMFILES(X86)": `C:\Program Files (x86)`})
+
 func defaultCfg() folders.Config {
-	get := env(map[string]string{"SYSTEMDRIVE": "C:", "SYSTEMROOT": `C:\Windows`})
+	get := sampleEnv
 	cfg := folders.Config{}
 	for _, r := range folders.DefaultRoots {
 		cfg.Roots = append(cfg.Roots, folders.Expand(r, get))
@@ -288,5 +291,88 @@ func TestOSLister(t *testing.T) {
 	}
 	if os.Getuid() != 0 && (res.Before.Denied != 1 || res.After.Denied != 1) {
 		t.Errorf("locked folder: before %+v after %+v", res.Before, res.After)
+	}
+}
+
+// TestShallowRoot: "C:\*" records the top-level folders only. A new
+// top-level folder is found and measured in full, a deleted one is listed,
+// changes inside known top-level folders are not seen, and a top-level
+// folder that is a root of its own is left to that root.
+func TestShallowRoot(t *testing.T) {
+	before := folderstest.New(folderstest.Tree{
+		`C:\Data\a\x.txt`: 1, `C:\Old\y.txt`: 1, `C:\Program Files\App\z.dll`: 1, `C:\Windows\System32\k.dll`: 1,
+	}, nil, nil)
+	after := folderstest.New(folderstest.Tree{
+		`C:\Data\a\x.txt`: 1, `C:\Data\inside\new.txt`: 1, `C:\Program Files\App\z.dll`: 1, `C:\Program Files\New\n.dll`: 1,
+		`C:\Windows\System32\k.dll`: 1, `C:\Tool\bin\t.exe`: 7, `C:\Tool\readme.txt`: 3, `C:\Windows\NewInWindows\`: 0,
+	}, nil, nil)
+	cfg := folders.Config{Roots: []string{`C:\*`, `C:\Program Files`}, Exclude: []string{`C:\Windows`}}
+	b, err := folders.Before(context.Background(), before, cfg, filepath.Join(t.TempDir(), "b.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// listed: C:\ itself, C:\Program Files and C:\Program Files\App; the
+	// top-level folders are only recorded.
+	if n := before.Calls(); n != 3 {
+		t.Errorf("first listing read %d folders, want 3", n)
+	}
+	if b.Stats.Dirs != 5 { // C:\, Data, Old, Program Files, App
+		t.Errorf("first listing counted %d folders, want 5", b.Stats.Dirs)
+	}
+	res, err := b.Compare(context.Background(), after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(paths(res.Added), "|"), `C:\Tool|C:\Program Files\New`; got != want {
+		t.Errorf("added %q, want %q", got, want)
+	}
+	if tool := res.Added[0]; tool.Files != 2 || tool.Dirs != 1 || tool.Bytes != 10 {
+		t.Errorf("C:\\Tool measured as %+v", tool)
+	}
+	if got, want := strings.Join(paths(res.Deleted), "|"), `C:\Old`; got != want {
+		t.Errorf("deleted %q, want %q", got, want)
+	}
+}
+
+func TestRootsCovered(t *testing.T) {
+	tree := folderstest.Tree{`C:\A\B\f.txt`: 1, `C:\A\C\g.txt`: 1}
+	for _, c := range []struct {
+		roots []string
+		calls int
+	}{
+		{[]string{`C:\A`, `C:\A\B`, `c:\a\`}, 3}, // nested and duplicate full roots: listed once
+		{[]string{`C:\A\*`, `C:\A`}, 3},          // a full root covers the same shallow one
+		{[]string{`C:\*`, `C:\*\`, `C:\A\*`}, 2}, // shallow twice: once; C:\A\* stays, C:\* does not descend
+	} {
+		l := folderstest.New(tree, nil, nil)
+		if _, err := folders.Before(context.Background(), l, folders.Config{Roots: c.roots}, filepath.Join(t.TempDir(), "b.gz")); err != nil {
+			t.Fatal(err)
+		}
+		if l.Calls() != c.calls {
+			t.Errorf("roots %q: %d folders listed, want %d", c.roots, l.Calls(), c.calls)
+		}
+	}
+}
+
+func TestWarm(t *testing.T) {
+	sc := folderstest.InstallScenario()
+	cfg := defaultCfg()
+	st, err := folders.Warm(context.Background(), sc.Before, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warmCalls := sc.Before.Calls()
+	b, err := folders.Before(context.Background(), sc.Before, cfg, filepath.Join(t.TempDir(), "b.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the warm-up reads exactly what the first listing reads
+	if sc.Before.Calls() != 2*warmCalls || st.Dirs != b.Stats.Dirs || st.Denied != b.Stats.Denied {
+		t.Errorf("warm-up read %d folders (%+v), first listing %d (%+v)", warmCalls, st, sc.Before.Calls()-warmCalls, b.Stats)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	sc.Before.OnList = func(string) { cancel() }
+	if _, err := folders.Warm(ctx, sc.Before, cfg); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled warm-up: err = %v", err)
 	}
 }

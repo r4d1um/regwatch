@@ -153,7 +153,9 @@ The Folders page of the web UI sets what is listed (default: all of
 (default 2 minutes) and folder noise rules (MSI rollback, error reporting,
 shell caches, …). The installer stays paused while the first listing runs
 (at the same time as the registry snapshot); how long that takes depends on
-the number of folders and the disk. If the first listing takes longer than the limit, folders are not
+the number of folders and the disk cache: on a CI runner with 168,000
+folders it took 6 s with a warm cache, but almost 8 minutes on the first
+read after boot. If the first listing takes longer than the limit, folders are not
 tracked in that session and the report says so. Folders that cannot be read
 are skipped in both listings, so they never show up as new or deleted.
 

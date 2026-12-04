@@ -183,8 +183,11 @@ everything is tested on Linux with sample data.
   limit (default 2 min, 5 s to 30 min) stops it, and then folders are not
   tracked in that session instead of keeping the installer paused. The
   second listing past the limit gives a partial result without deletions.
-  The CI log has the real numbers for a runner's drive
-  (`TestLiveSystemDrive`).
+  Measured on a GitHub Windows runner (`TestLiveSystemDrive`): 168,371
+  folders, 14 unreadable (Defender ATP, CapabilityAccessManager,
+  SystemData); the first listing took 7 min 39 s with a cold disk cache, the
+  second 6.4 s; no folder changed in between on the idle runner. So the
+  limit matters most right after a boot; open: keep the cache warm.
 - **Links and unreadable folders.** Reparse points (junctions such as
   `Application Data`, symbolic links, mount points) are never followed and
   never counted as files. A folder that cannot be read in either listing
